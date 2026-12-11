@@ -9,7 +9,6 @@
 
 import { SITE, HABITATS, CATEGORIES, FACT_FIELDS } from './catalog.js';
 
-const STATIC_PREFIXES = ['/assets/', '/vendor/', '/fonts/', '/favicon'];
 const PUBLIC_FILES = { 'art.svg': 'image/svg+xml', 'preview.webp': 'image/webp', 'pin.webp': 'image/webp' };
 const INDEX_TTL = 300; // seconds the list of published pages is cached
 
@@ -18,7 +17,6 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
     try {
-      if (STATIC_PREFIXES.some(p => path.startsWith(p))) return env.ASSETS.fetch(request);
       if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405 });
 
       if (path === '/') return html(renderHome(await getIndex(env, ctx), url));
