@@ -4,12 +4,13 @@
 // Worker's private read-only entrypoint "PublicReader", which only offers:
 //   listPublished()      -> [{ id, data, updated_at }]   (published pages only)
 //   getPage(id)          -> { id, data, updated_at } | null   (published only)
-//   getFile(id, name)    -> { body, contentType } | null  (art.svg / preview.webp / pin.webp of published pages)
+//   getFile(id, name)    -> { body, contentType } | null  (art.svg / preview.webp / pin.webp / sample.webp)
+//   (getFile takes an optional third argument: the age version key)
 // All writes happen only in the Studio.
 
-import { SITE, HABITATS, CATEGORIES, FACT_FIELDS } from './catalog.js';
+import { SITE, HABITATS, CATEGORIES, FACT_FIELDS, AGE_VERSIONS } from './catalog.js';
 
-const PUBLIC_FILES = { 'art.svg': 'image/svg+xml', 'preview.webp': 'image/webp', 'pin.webp': 'image/webp' };
+const PUBLIC_FILES = { 'art.svg': 'image/svg+xml', 'preview.webp': 'image/webp', 'pin.webp': 'image/webp', 'sample.webp': 'image/webp' };
 const INDEX_TTL = 300; // seconds the list of published pages is cached
 
 export default {
@@ -55,7 +56,36 @@ const CAT_BY_ID = new Map(CATEGORIES.map(c => [c.id, c]));
 const HAB_BY_ID = new Map(HABITATS.map(h => [h.id, h]));
 const CATS_LONGEST_FIRST = [...CATEGORIES].sort((a, b) => b.id.length - a.id.length);
 
-// Turn a Studio record into what the site needs.
+const AGE_BY_KEY = new Map(AGE_VERSIONS.map(a => [a.key, a]));
+
+// "Ages 6-8", "6–8" and "6-8" are all the key "6-8". Anything else is ''.
+function ageKey(text) {
+  const k = String(text || '').replace(/^ages\s*/i, '').replace('–', '-').trim();
+  return AGE_BY_KEY.has(k) ? k : '';
+}
+
+function ageText(key) { return AGE_BY_KEY.get(key)?.age || key; }
+
+// The public versions of a record, in AGE_VERSIONS order. `ver` is the key to ask
+// the Studio for; it is '' for records saved before versions existed.
+function readVersions(d, name) {
+  const read = (key, ver, label, files, altText, hasSample) => ({
+    key, ver, label,
+    hasPreview: Boolean(files.preview || files['preview.webp']),
+    hasPin: Boolean(files.pin || files['pin.webp']),
+    hasSample,
+    altText: str(altText) || `${name} coloring page`,
+  });
+  if (!d.versions) return [read(ageKey(d.age), '', str(d.age), d.files || {}, d.altText, false)];
+  return AGE_VERSIONS.filter(a => d.versions[a.key]?.ready === true).map(a => {
+    const v = d.versions[a.key];
+    const files = v.files || {};
+    return read(a.key, a.key, str(v.label) || `${a.age}, ${a.level}`, files, v.altText,
+      Boolean(files.sample || files['sample.webp']) && v.sampleReviewed === true);
+  });
+}
+
+// Turn a Studio record into what the site needs. Null if it has no public version.
 function normalize(id, d, updatedAt) {
   let category = d.category || d.categoryId || null;
   if (category && !CAT_BY_ID.has(category)) {
@@ -66,17 +96,21 @@ function normalize(id, d, updatedAt) {
   const rest = category !== 'other' && id.startsWith(category + '-') ? id.slice(category.length + 1) : id;
   const name = String(d.name || d.title || d.animal || titleize(rest)).trim();
   const facts = d.facts && typeof d.facts === 'object' ? d.facts : {};
-  const files = d.files || {};
+  const versions = readVersions(d, name);
+  if (!versions.length) return null;
+  const main = versions.find(v => v.key === d.defaultVersion) || versions[0];
+  // Age keys for filtering and badges. An old record with some other age keeps its text.
+  const ages = versions.map(v => v.key || str(d.age)).filter(Boolean);
   return {
     id,
     name,
     category,
-    age: d.age || '',
+    age: d.versions ? ageText(main.key) : d.age || '',
+    ages,
+    versions,
+    defaultVersion: main.key,
     intro: str(facts.intro || d.intro),
     facts: Object.fromEntries(FACT_FIELDS.map(([k]) => [k, str(facts[k])])),
-    hasPreview: Boolean(files.preview || files['preview.webp']),
-    hasPin: Boolean(files.pin || files['pin.webp']),
-    altText: str(d.altText) || `${name} coloring page`,
     version: String(d.publishedAt || updatedAt || '').replace(/[^0-9]/g, '').slice(0, 14),
     updatedAt: updatedAt || '',
     publishedAt: d.publishedAt || updatedAt || '',
@@ -98,7 +132,7 @@ async function getIndex(env, ctx) {
   if (memIndex && now - memIndex.at < 60_000) return memIndex.pages;
 
   const cache = caches.default;
-  const key = new Request('https://cache.rangoo.internal/index-v2');
+  const key = new Request('https://cache.rangoo.internal/index-v3');
   const hit = await cache.match(key);
   if (hit) {
     const pages = await hit.json();
@@ -125,7 +159,8 @@ async function loadIndexFromDb(env) {
     const d = typeof r.data === 'string' ? safeJson(r.data) : r.data;
     if (!d || !isPublished(d) || !/^[a-z0-9-]+$/.test(r.id)) continue;
     const p = normalize(r.id, d, r.updated_at);
-    pages.push({ id: p.id, name: p.name, category: p.category, age: p.age, intro: p.intro.slice(0, 220), hasPreview: p.hasPreview, altText: p.altText, version: p.version, publishedAt: p.publishedAt, tags: p.tags });
+    if (!p) continue;
+    pages.push({ id: p.id, name: p.name, category: p.category, ages: p.ages, versions: p.versions, defaultVersion: p.defaultVersion, intro: p.intro.slice(0, 220), version: p.version, publishedAt: p.publishedAt, tags: p.tags });
   }
   pages.sort((a, b) => a.name.localeCompare(b.name));
   return pages;
@@ -146,13 +181,16 @@ async function getPage(env, id) {
 async function serveFile(env, ctx, id, name, request) {
   const type = PUBLIC_FILES[name];
   if (!type) return new Response('Not found', { status: 404 });
+  const params = new URL(request.url).searchParams;
+  const ver = params.get('ver') || '';
+  if (ver && !AGE_BY_KEY.has(ver)) return new Response('Not found', { status: 404 });
   const cache = caches.default;
-  const cacheKey = new Request(new URL(`/files/${id}/${name}?v=${new URL(request.url).searchParams.get('v') || ''}`, request.url).toString());
+  const cacheKey = new Request(new URL(`/files/${id}/${name}?ver=${ver}&v=${params.get('v') || ''}`, request.url).toString());
   const hit = env.LOCAL_DEV ? null : await cache.match(cacheKey);
   if (hit) return hit;
 
   // The Studio only hands out files of published pages.
-  const obj = await studio(env).getFile(id, name);
+  const obj = ver ? await studio(env).getFile(id, name, ver) : await studio(env).getFile(id, name);
   if (!obj || !obj.body) return new Response('Not found', { status: 404 });
   const res = new Response(obj.body, {
     headers: {
@@ -179,13 +217,27 @@ function html(body, status = 200) {
 }
 function text(body) { return new Response(body, { headers: { 'content-type': 'text/plain; charset=utf-8' } }); }
 
-function imgUrl(p) {
-  const v = p.version ? `?v=${p.version}` : '';
-  return p.hasPreview ? `/files/${p.id}/preview.webp${v}` : `/files/${p.id}/art.svg${v}`;
+function defaultVersion(p) {
+  return p.versions.find(v => v.key === p.defaultVersion) || p.versions[0];
 }
 
-function pinUrl(p) {
-  return p.hasPin ? `/files/${p.id}/pin.webp${p.version ? `?v=${p.version}` : ''}` : imgUrl(p);
+// The version asked for with ?age=, if the page has it, else the default one.
+function pickVersion(p, url) {
+  const age = url.searchParams.get('age');
+  return p.versions.find(v => v.ver && v.ver === age) || defaultVersion(p);
+}
+
+function fileUrl(p, v, name) {
+  const q = [v.ver && `ver=${v.ver}`, p.version && `v=${p.version}`].filter(Boolean).join('&');
+  return `/files/${p.id}/${name}${q ? `?${q}` : ''}`;
+}
+
+function imgUrl(p, v = defaultVersion(p)) {
+  return fileUrl(p, v, v.hasPreview ? 'preview.webp' : 'art.svg');
+}
+
+function pinUrl(p, v = defaultVersion(p)) {
+  return v.hasPin ? fileUrl(p, v, 'pin.webp') : imgUrl(p, v);
 }
 
 function layout({ title, description, url, body, canonical, image, imageAlt, jsonLd, scripts = '' }) {
@@ -209,7 +261,7 @@ ${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imag
 <meta name="theme-color" content="#2f5d3a">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=9">
+<link rel="stylesheet" href="/assets/style.css?v=10">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body>
@@ -233,7 +285,7 @@ ${body}
     <nav aria-label="Habitats">${HABITATS.map(h => `<a href="/habitat/${h.id}">${esc(h.name)}</a>`).join('')}</nav>
   </div>
 </footer>
-<script src="/assets/app.js?v=10" defer></script>
+<script src="/assets/app.js?v=11" defer></script>
 ${scripts}
 </body>
 </html>`;
@@ -242,9 +294,9 @@ ${scripts}
 function card(p) {
   const cat = CAT_BY_ID.get(p.category);
   return `<a class="card" href="/page/${p.id}">
-  <span class="thumb"><img src="${imgUrl(p)}" alt="${esc(p.altText)}" loading="lazy" width="300" height="400"></span>
+  <span class="thumb"><img src="${imgUrl(p)}" alt="${esc(defaultVersion(p).altText)}" loading="lazy" width="300" height="400"></span>
   <span class="card-t">${esc(p.name)}</span>
-  <span class="card-m">${esc([cat?.name, p.age].filter(Boolean).join(' · '))}</span>
+  <span class="card-m">${esc(cat?.name || '')}${p.ages.map(a => ` <span class="badge">${esc(ageText(a))}</span>`).join('')}</span>
 </a>`;
 }
 
@@ -343,12 +395,13 @@ function renderCategory(pages, id, url) {
   if (!c) return notFoundHtml(url);
   const h = HAB_BY_ID.get(c.habitat);
   let list = pages.filter(p => p.category === id);
-  const ages = [...new Set(list.map(p => p.age).filter(Boolean))].sort();
-  const age = url.searchParams.get('age') || '';
-  if (age) list = list.filter(p => p.age === age);
+  const ages = [...new Set(list.flatMap(p => p.ages))].sort();
+  const asked = url.searchParams.get('age') || '';
+  const age = ageKey(asked) || asked;
+  if (age) list = list.filter(p => p.ages.includes(age));
   const chips = ages.length > 1 ? `<div class="chips" role="group" aria-label="Filter by age">
     <a class="chip${age ? '' : ' on'}" href="/category/${id}">All ages</a>
-    ${ages.map(a => `<a class="chip${a === age ? ' on' : ''}" href="/category/${id}?age=${encodeURIComponent(a)}">${esc(a)}</a>`).join('')}
+    ${ages.map(a => `<a class="chip${a === age ? ' on' : ''}" href="/category/${id}?age=${encodeURIComponent(a)}">${esc(ageText(a))}</a>`).join('')}
   </div>` : '';
   const trail = [['Home', '/'], [h?.name || 'More', h ? `/habitat/${h.id}` : '/'], [c.name, '']];
   const body = `<section class="wrap">
@@ -388,59 +441,80 @@ async function renderPage(env, ctx, id, url) {
   const h = c && HAB_BY_ID.get(c.habitat);
   const index = await getIndex(env, ctx);
   const more = index.filter(x => x.category === p.category && x.id !== p.id).slice(0, 4);
-  const v = p.version ? `?v=${p.version}` : '';
   const facts = FACT_FIELDS.filter(([k]) => p.facts[k]).map(([k, label]) =>
     `<div class="fact fact-${k}"><h3>${esc(label)}</h3><p>${esc(p.facts[k])}</p></div>`).join('');
-  const pdfData = {
-    id: p.id, name: p.name, age: p.age, intro: p.intro,
+  const pageUrl = `${url.origin}/page/${p.id}`;
+  // Everything on the page that differs between age versions. app.js swaps these.
+  const versions = p.versions.map(v => ({
+    key: v.key,
+    age: v.ver ? ageText(v.key) : p.age,
+    alt: v.altText,
+    img: imgUrl(p, v),
+    svg: fileUrl(p, v, 'art.svg'),
+    sample: v.hasSample ? fileUrl(p, v, 'sample.webp') : '',
+    print: `/page/${p.id}/print${v.ver ? `?age=${v.ver}` : ''}`,
+    pin: 'https://www.pinterest.com/pin/create/button/'
+      + `?url=${encodeURIComponent(pageUrl)}`
+      + `&media=${encodeURIComponent(url.origin + pinUrl(p, v))}`
+      + `&description=${encodeURIComponent(`${p.name} coloring page and facts for kids`)}`,
+    file: v.ver ? `${p.id}-ages-${v.ver}` : p.id,
+  }));
+  const shown = versions[p.versions.indexOf(pickVersion(p, url))];
+  const both = p.versions.length > 1;
+  const pageData = {
+    id: p.id, name: p.name, intro: p.intro,
     category: c?.name || '', habitat: h?.name || '',
     facts: FACT_FIELDS.filter(([k]) => p.facts[k]).map(([k, label]) => [k, label, p.facts[k]]),
-    svg: `/files/${p.id}/art.svg${v}`,
     site: SITE.name, siteUrl: SITE.domain,
+    current: shown.key, versions,
   };
-  const pageUrl = `${url.origin}/page/${p.id}`;
-  const pinHref = 'https://www.pinterest.com/pin/create/button/'
-    + `?url=${encodeURIComponent(pageUrl)}`
-    + `&media=${encodeURIComponent(url.origin + pinUrl(p))}`
-    + `&description=${encodeURIComponent(`${p.name} coloring page and facts for kids`)}`;
+  const switcher = both ? `<div class="ver-switch" role="group" aria-label="Choose an age version">${p.versions.map(v =>
+    `<button type="button" data-ver="${v.key}" aria-pressed="${v.key === shown.key}">${esc(`${ageText(v.key)} (${AGE_BY_KEY.get(v.key).level})`)}</button>`).join('')}</div>` : '';
+  const sample = versions.some(v => v.sample) ? `<figure class="sample" id="sample"${shown.sample ? '' : ' hidden'}>
+        <img${shown.sample ? ` src="${shown.sample}"` : ''} alt="${esc(`Colored example: ${shown.alt}`)}" width="600" height="800">
+        <figcaption>Colored example</figcaption>
+      </figure>` : '';
   const trail = [['Home', '/'], ...(h ? [[h.name, `/habitat/${h.id}`]] : []), ...(c ? [[c.name, `/category/${c.id}`]] : []), [p.name, '']];
   const body = `<article class="wrap page">
   ${crumbs(trail)}
   <div class="page-grid">
     <div class="page-art">
+      ${switcher}
       <div class="art-box" id="art-box">
-        <img src="${imgUrl(p)}" alt="${esc(p.altText)}" width="600" height="800">
+        <img src="${shown.img}" alt="${esc(shown.alt)}" width="600" height="800">
       </div>
+      ${sample}
       <div class="actions">
         <button class="btn primary" id="dl" type="button">⬇️ Download PDF <small>(fact sheet + coloring page)</small></button>
         <button class="btn" id="png" type="button">🖼️ Download PNG</button>
-        <a class="btn" href="/page/${p.id}/print" target="_blank" rel="noopener">🖨️ Print</a>
+        <a class="btn" id="print" href="${shown.print}" target="_blank" rel="noopener">🖨️ Print</a>
         <button class="btn" id="paint" type="button">🎨 Color it on screen</button>
-        <a class="btn" href="${esc(pinHref)}" target="_blank" rel="noopener">📌 Save to Pinterest</a>
+        <a class="btn" id="pin" href="${esc(shown.pin)}" target="_blank" rel="noopener">📌 Save to Pinterest</a>
       </div>
       <p class="status" id="status" role="status" aria-live="polite"></p>
     </div>
     <div class="page-facts">
       <h1>${esc(p.name)}</h1>
-      <p class="meta">${esc([c?.name, p.age].filter(Boolean).join(' · '))}</p>
+      <p class="meta">${esc(c?.name || '')}${shown.age ? `${c ? ' · ' : ''}<span id="age">${esc(shown.age)}</span>` : ''}</p>
       ${p.intro ? `<p class="lead">${esc(p.intro)}</p>` : ''}
+      ${both ? '<p>Available in an easy version for ages 4–6 and a detailed version for ages 6–8.</p>' : ''}
       <div class="facts">${facts}</div>
     </div>
   </div>
   <section id="painter" class="painter" hidden aria-label="Color on screen"></section>
   ${more.length ? `<section class="more"><h2>More ${esc(c?.name || 'pages')}</h2>${grid(more)}</section>` : ''}
 </article>
-<script type="application/json" id="page-data">${JSON.stringify(pdfData).replace(/</g, '\\u003c')}</script>`;
+<script type="application/json" id="page-data">${JSON.stringify(pageData).replace(/</g, '\\u003c')}</script>`;
   return html(layout({
     title: `${p.name} coloring page and facts`,
     description: (p.intro || `Free printable ${p.name} coloring page with fun facts for kids.`).slice(0, 160),
-    url, body, image: pinUrl(p), imageAlt: p.altText, canonical: pageUrl,
+    url, body, image: pinUrl(p), imageAlt: defaultVersion(p).altText, canonical: pageUrl,
     jsonLd: {
       '@context': 'https://schema.org',
       '@graph': [
         {
           '@type': 'LearningResource', name: `${p.name} coloring page and facts`,
-          description: p.intro, learningResourceType: 'Coloring page', educationalLevel: p.age || 'Ages 4-8',
+          description: p.intro, learningResourceType: 'Coloring page', educationalLevel: both ? p.versions.map(v => `Ages ${v.key}`) : p.age || 'Ages 4-8',
           isAccessibleForFree: true, image: url.origin + imgUrl(p), url: pageUrl,
         },
         breadcrumbLd(trail, url.origin, pageUrl),
@@ -462,10 +536,11 @@ function isLandscape(svgText) {
 
 async function renderPrint(env, id, url) {
   const p = await getPage(env, id);
-  const file = p && await studio(env).getFile(id, 'art.svg');
+  const v = p && pickVersion(p, url);
+  const file = v && await (v.ver ? studio(env).getFile(id, 'art.svg', v.ver) : studio(env).getFile(id, 'art.svg'));
   if (!file || !file.body) return notFound(url);
   const orientation = isLandscape(await new Response(file.body).text()) ? 'landscape' : 'portrait';
-  const src = `/files/${p.id}/art.svg${p.version ? `?v=${p.version}` : ''}`;
+  const src = fileUrl(p, v, 'art.svg');
   return html(`<!doctype html>
 <html lang="en">
 <head>
@@ -482,7 +557,7 @@ p { margin: 2mm 0 0; }
 </style>
 </head>
 <body>
-<img id="art" src="${src}" alt="${esc(p.altText)}">
+<img id="art" src="${src}" alt="${esc(v.altText)}">
 <p>${esc(p.name)} · ${esc(SITE.domain)}</p>
 <script>
 const art = document.getElementById('art');

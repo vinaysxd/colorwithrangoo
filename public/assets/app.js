@@ -4,6 +4,8 @@
   const dataEl = document.getElementById('page-data');
   if (!dataEl) return;
   const page = JSON.parse(dataEl.textContent);
+  // The age version on screen. Pages without versions have just one.
+  let current = page.versions.find((v) => v.key === page.current) || page.versions[0];
   const statusEl = document.getElementById('status');
   const say = (msg) => { if (statusEl) statusEl.textContent = msg || ''; };
 
@@ -21,16 +23,16 @@
     return loaded[src];
   }
 
-  let svgTextPromise = null;
-  function getSvgText() {
-    if (!svgTextPromise) {
-      svgTextPromise = fetch(page.svg).then((r) => {
+  const svgTexts = {}; // by URL
+  function getSvgText(url) {
+    if (!svgTexts[url]) {
+      svgTexts[url] = fetch(url).then((r) => {
         if (!r.ok) throw new Error('Could not load the coloring page');
         return r.text();
       });
-      svgTextPromise.catch(() => { svgTextPromise = null; });
+      svgTexts[url].catch(() => { delete svgTexts[url]; });
     }
-    return svgTextPromise;
+    return svgTexts[url];
   }
 
   // Parse SVG text into an <svg> element with a usable viewBox and size.
@@ -76,17 +78,17 @@
 
   const C = { green: [47, 93, 58], green2: [63, 122, 76], gold: [242, 167, 59], gold2: [255, 239, 207], ink: [31, 42, 34], muted: [93, 107, 96], line: [230, 223, 207], leaf: [237, 245, 234] };
 
-  function factSheet(doc) {
+  function factSheet(doc, age) {
     const W = 210, M = 15, inner = W - 2 * M;
     // Try normal sizes first; shrink a little if the facts are long.
     for (let scale = 1; scale >= 0.72; scale -= 0.04) {
       const ops = [];
-      const ok = layoutFacts(doc, scale, ops, W, M, inner);
+      const ok = layoutFacts(doc, scale, ops, W, M, inner, age);
       if (ok || scale <= 0.73) { ops.forEach((op) => op()); return; }
     }
   }
 
-  function layoutFacts(doc, s, ops, W, M, inner) {
+  function layoutFacts(doc, s, ops, W, M, inner, age) {
     const bodyPt = 11.5 * s, labelPt = 12 * s, introPt = 13 * s;
     const lh = (pt) => pt * 0.3528 * 1.38; // line height in mm
     // Header band
@@ -98,7 +100,7 @@
       doc.setFontSize(title.length > 1 ? 24 : 30);
       doc.text(title.slice(0, 2), M, title.length > 1 ? 18 : 22);
       doc.setFont('Poppins', 'normal'); doc.setFontSize(11); doc.setTextColor(225, 240, 228);
-      doc.text([page.category, page.age].filter(Boolean).join('  ·  ') || 'Fact sheet', M, 35);
+      doc.text([page.category, age].filter(Boolean).join('  ·  ') || 'Fact sheet', M, 35);
     });
     let y = 54;
     if (page.intro) {
@@ -176,10 +178,10 @@
     footer(doc, 'Coloring page');
   }
 
-  async function buildPdf() {
+  async function buildPdf(version) {
     await loadScript('/vendor/jspdf.umd.min.js');
     await loadScript('/vendor/svg2pdf.umd.min.js');
-    const [fonts, svgText] = await Promise.all([getFonts(), getSvgText()]);
+    const [fonts, svgText] = await Promise.all([getFonts(), getSvgText(version.svg)]);
     const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
     FONT_FILES.forEach(([url, family, style], i) => {
       const file = url.split('/').pop();
@@ -187,7 +189,7 @@
       doc.addFont(file, family, style);
     });
     doc.setProperties({ title: page.name + ' coloring page and facts', creator: page.site, subject: 'Coloring page' });
-    factSheet(doc);
+    factSheet(doc, version.age);
     await coloringPage(doc, svgText);
     return doc;
   }
@@ -197,8 +199,9 @@
     dl.disabled = true;
     say('Preparing your PDF…');
     try {
-      const doc = await buildPdf();
-      doc.save(page.id + '-rangoo.pdf');
+      const version = current;
+      const doc = await buildPdf(version);
+      doc.save(version.file + '-rangoo.pdf');
       say('Your PDF is downloading. Page 1 is the fact sheet, page 2 is the coloring page.');
     } catch (e) {
       console.error(e);
@@ -209,8 +212,8 @@
   });
 
   /* ---------- PNG download (A4 at 300 dpi) ---------- */
-  async function buildPng() {
-    const { svg, vb, ratio } = parseSvg(await getSvgText());
+  async function buildPng(version) {
+    const { svg, vb, ratio } = parseSvg(await getSvgText(version.svg));
     const landscape = vb[2] > vb[3];
     const W = landscape ? 3508 : 2480, H = landscape ? 2480 : 3508;
     // Fit inside 5% margins without cropping.
@@ -249,7 +252,8 @@
     png.disabled = true;
     say('Preparing your picture…');
     try {
-      saveBlob(await buildPng(), page.id + '-rangoo.png');
+      const version = current;
+      saveBlob(await buildPng(version), version.file + '-rangoo.png');
       say('Your picture is downloading.');
     } catch (e) {
       console.error(e);
@@ -270,19 +274,40 @@
   const paintBtn = document.getElementById('paint');
   const painter = document.getElementById('painter');
   let started = false;
+  let run = 0;                       // goes up on every reset, so a late load is ignored
+  let hasUnsavedPainting = () => false;
 
-  if (paintBtn && painter) paintBtn.addEventListener('click', async () => {
-    painter.hidden = false;
-    painter.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  async function openPainter() {
     if (started) return;
     started = true;
+    const mine = ++run;
     painter.innerHTML = '<h2>Color it on screen</h2><p class="status">Loading the picture…</p>';
-    try { await startPainter(); }
-    catch (e) { console.error(e); started = false; painter.innerHTML = '<h2>Color it on screen</h2><p class="status">Sorry, the picture could not be loaded. Please try again.</p>'; }
+    try { await startPainter(current, () => mine === run); }
+    catch (e) {
+      console.error(e);
+      if (mine !== run) return;
+      started = false;
+      painter.innerHTML = '<h2>Color it on screen</h2><p class="status">Sorry, the picture could not be loaded. Please try again.</p>';
+    }
+  }
+
+  function resetPainter() {
+    run++;
+    started = false;
+    hasUnsavedPainting = () => false;
+    if (!painter) return;
+    painter.innerHTML = '';
+    if (!painter.hidden) openPainter();
+  }
+
+  if (paintBtn && painter) paintBtn.addEventListener('click', () => {
+    painter.hidden = false;
+    painter.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    openPainter();
   });
 
-  async function startPainter() {
-    const text = await getSvgText();
+  async function startPainter(version, stillWanted) {
+    const text = await getSvgText(version.svg);
     const { svg, ratio } = parseSvg(text);
     const W = 1400, H = Math.max(1, Math.round(W * ratio));
     svg.setAttribute('width', String(W)); svg.setAttribute('height', String(H));
@@ -290,6 +315,8 @@
     const img = await new Promise((resolve, reject) => {
       const i = new Image(); i.onload = () => resolve(i); i.onerror = () => reject(new Error('img')); i.src = url;
     });
+
+    if (!stillWanted()) { URL.revokeObjectURL(url); return; }
 
     const canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H;
@@ -336,7 +363,9 @@
     const fill = new Uint8ClampedArray(N * 3).fill(255);
     const out = ctx.createImageData(W, H);
     const undo = [];
-    let current = PALETTE[0][1];
+    let color = PALETTE[0][1];
+    let changed = false; // painted since the last save
+    hasUnsavedPainting = () => changed && fill.some((c) => c !== 255);
 
     function render(indices) {
       const d = out.data;
@@ -412,7 +441,7 @@
       let region = wall[click] ? smallSpace(click) : null;
       let seed = click;
       if (!region) { seed = seedAt(x, y); if (seed < 0) return; }
-      const rgb = hexToRgb(current);
+      const rgb = hexToRgb(color);
       const f0 = seed * 3;
       if (fill[f0] === rgb[0] && fill[f0 + 1] === rgb[1] && fill[f0 + 2] === rgb[2]) return;
       if (!region) region = floodRegion(seed);
@@ -424,6 +453,7 @@
         fill[f] = rgb[0]; fill[f + 1] = rgb[1]; fill[f + 2] = rgb[2];
       }
       undo.push({ idx, prev });
+      changed = true;
       if (undo.length > 30) undo.shift();
       render(idx);
       undoBtn.disabled = false;
@@ -454,7 +484,8 @@
         for (const i of region) allowed[i] = 1;
       }
       stroke = { allowed, touched: new Uint8Array(N), idx: [], prev: [], last: p,
-        rgb: mode === 'eraser' ? [255, 255, 255] : hexToRgb(current) };
+        rgb: mode === 'eraser' ? [255, 255, 255] : hexToRgb(color) };
+      changed = true;
       stamp(p.x, p.y);
       flush();
     }
@@ -529,7 +560,7 @@
       b.type = 'button'; b.className = 'sw'; b.style.background = hex; b.title = name;
       b.setAttribute('aria-label', name); b.setAttribute('aria-pressed', i === 0 ? 'true' : 'false');
       b.addEventListener('click', () => {
-        current = hex;
+        color = hex;
         pal.querySelectorAll('.sw').forEach((s) => s.setAttribute('aria-pressed', 'false'));
         b.setAttribute('aria-pressed', 'true');
         if (mode === 'eraser') setMode('brush');
@@ -583,13 +614,16 @@
       for (let k = 0; k < step.idx.length; k++) {
         const f = step.idx[k] * 3; fill[f] = step.prev[k * 3]; fill[f + 1] = step.prev[k * 3 + 1]; fill[f + 2] = step.prev[k * 3 + 2];
       }
+      changed = true;
       render(step.idx); undoBtn.disabled = undo.length === 0;
     });
     undoBtn.disabled = true;
     mk('🔄 Start again', () => { fill.fill(255); undo.length = 0; undoBtn.disabled = true; render(); });
     mk('💾 Save picture', () => {
       canvas.toBlob((blob) => {
-        if (blob) saveBlob(blob, page.id + '-my-coloring.png');
+        if (!blob) return;
+        saveBlob(blob, version.file + '-my-coloring.png');
+        changed = false;
       }, 'image/png');
     });
     const wrap = document.createElement('div'); wrap.className = 'canvas-wrap'; wrap.appendChild(canvas);
@@ -655,4 +689,42 @@
     setMode('fill');
     painter.append(h2, tip, modes, opts, pal, tools, wrap);
   }
+
+  /* ---------- age versions ---------- */
+  const sampleBox = document.getElementById('sample');
+  const sampleImg = sampleBox && sampleBox.querySelector('img');
+  if (sampleImg) {
+    // Hide the example rather than show a broken picture.
+    sampleImg.addEventListener('error', () => { sampleBox.hidden = true; });
+    if (sampleImg.getAttribute('src') && sampleImg.complete && !sampleImg.naturalWidth) sampleBox.hidden = true;
+  }
+
+  function showVersion(v) {
+    current = v;
+    const art = document.querySelector('#art-box img');
+    art.src = v.img; art.alt = v.alt;
+    document.getElementById('print').href = v.print;
+    document.getElementById('pin').href = v.pin;
+    const age = document.getElementById('age');
+    if (age) age.textContent = v.age;
+    if (sampleBox) {
+      sampleBox.hidden = !v.sample;
+      sampleImg.alt = 'Colored example: ' + v.alt;
+      if (v.sample) sampleImg.src = v.sample; else sampleImg.removeAttribute('src');
+    }
+    verButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.ver === v.key)));
+    say('');
+    const url = new URL(location.href);
+    url.searchParams.set('age', v.key);
+    history.replaceState(null, '', url);
+  }
+
+  const verButtons = [...document.querySelectorAll('.ver-switch button')];
+  verButtons.forEach((b) => b.addEventListener('click', () => {
+    const v = page.versions.find((x) => x.key === b.dataset.ver);
+    if (!v || v === current) return;
+    if (hasUnsavedPainting() && !window.confirm('Your painting is not saved. Switch anyway and lose it?')) return;
+    showVersion(v);
+    resetPainter();
+  }));
 })();

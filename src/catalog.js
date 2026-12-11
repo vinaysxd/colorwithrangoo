@@ -37,6 +37,13 @@ export const CATEGORIES = [
   { id: 'forest-scenes', habitat: 'forest', name: 'Forest Scenes', blurb: 'Whole forest scenes that bring everything together.' },
 ];
 
+// Age versions a page can have, in the order they are shown. The keys must match
+// the Studio's list (public/versions.js there).
+export const AGE_VERSIONS = [
+  { key: '4-6', age: 'Ages 4–6', level: 'Easy' },
+  { key: '6-8', age: 'Ages 6–8', level: 'Detailed' },
+];
+
 // Labels for the fact fields saved by the Studio, in the order they are shown.
 export const FACT_FIELDS = [
   ['home', 'Where it lives'],
