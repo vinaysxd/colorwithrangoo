@@ -261,7 +261,7 @@ ${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imag
 <meta name="theme-color" content="#2f5d3a">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=10">
+<link rel="stylesheet" href="/assets/style.css?v=11">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body>
@@ -285,7 +285,7 @@ ${body}
     <nav aria-label="Habitats">${HABITATS.map(h => `<a href="/habitat/${h.id}">${esc(h.name)}</a>`).join('')}</nav>
   </div>
 </footer>
-<script src="/assets/app.js?v=11" defer></script>
+<script src="/assets/app.js?v=12" defer></script>
 ${scripts}
 </body>
 </html>`;
@@ -488,7 +488,7 @@ async function renderPage(env, ctx, id, url) {
         <button class="btn primary" id="dl" type="button">⬇️ Download PDF <small>(fact sheet + coloring page)</small></button>
         <button class="btn" id="png" type="button">🖼️ Download PNG</button>
         <a class="btn" id="print" href="${shown.print}" target="_blank" rel="noopener">🖨️ Print</a>
-        <button class="btn" id="paint" type="button">🎨 Color it on screen</button>
+        <button class="btn" id="paint" type="button" aria-haspopup="dialog">🎨 Color it on screen</button>
         <a class="btn" id="pin" href="${esc(shown.pin)}" target="_blank" rel="noopener">📌 Save to Pinterest</a>
       </div>
       <p class="status" id="status" role="status" aria-live="polite"></p>
@@ -501,7 +501,6 @@ async function renderPage(env, ctx, id, url) {
       <div class="facts">${facts}</div>
     </div>
   </div>
-  <section id="painter" class="painter" hidden aria-label="Color on screen"></section>
   ${more.length ? `<section class="more"><h2>More ${esc(c?.name || 'pages')}</h2>${grid(more)}</section>` : ''}
 </article>
 <script type="application/json" id="page-data">${JSON.stringify(pageData).replace(/</g, '\\u003c')}</script>`;

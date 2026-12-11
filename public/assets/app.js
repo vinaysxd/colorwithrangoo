@@ -272,41 +272,98 @@
     ['Cream', '#fff3d6'], ['White', '#ffffff'],
   ];
   const paintBtn = document.getElementById('paint');
-  const painter = document.getElementById('painter');
-  let started = false;
-  let run = 0;                       // goes up on every reset, so a late load is ignored
+  const LEAVE_MSG = 'Leave without saving your picture?';
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let hasUnsavedPainting = () => false;
+  let studio = null;            // the open studio, if any
+  let studioPushed = false;     // we added a history entry for it
+  let leaveApproved = false;    // the person already said yes to leaving
 
-  async function openPainter() {
-    if (started) return;
-    started = true;
-    const mine = ++run;
-    painter.innerHTML = '<h2>Color it on screen</h2><p class="status">Loading the picture…</p>';
-    try { await startPainter(current, () => mine === run); }
-    catch (e) {
-      console.error(e);
-      if (mine !== run) return;
-      started = false;
-      painter.innerHTML = '<h2>Color it on screen</h2><p class="status">Sorry, the picture could not be loaded. Please try again.</p>';
+  // The studio is a full-screen dialog. Closing it throws the painting away,
+  // which is why leaving asks first when there is something unsaved.
+  function openStudio() {
+    if (studio) return;
+    const version = current;
+    const el = document.createElement('div');
+    el.className = 'studio';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    el.setAttribute('aria-label', 'Coloring studio');
+    el.innerHTML = '<header class="studio-bar"><h2 class="studio-title"></h2>'
+      + '<button type="button" class="sbtn studio-close">✕ Close</button></header>'
+      + '<aside class="studio-tools" aria-label="Coloring tools"></aside>'
+      + '<div class="studio-area"><p class="studio-msg">Loading the picture…</p></div>';
+    const title = el.querySelector('.studio-title');
+    title.textContent = page.name;
+    if (version.key && page.versions.length > 1) {
+      const small = document.createElement('small'); small.textContent = version.age;
+      title.append(' ', small);
     }
+    const root = document.documentElement;
+    const me = studio = {
+      el, panel: el.querySelector('.studio-tools'), area: el.querySelector('.studio-area'),
+      cleanups: [], closePops: () => false, inerted: [], prevOverflow: root.style.overflow,
+    };
+    document.body.appendChild(el);
+    // Everything behind the dialog stays out of reach of the keyboard and screen readers.
+    [...document.body.children].forEach((n) => { if (n !== el && !n.inert) { n.inert = true; me.inerted.push(n); } });
+    root.style.overflow = 'hidden';
+    // One history entry, so the phone's Back button closes the studio instead of leaving the page.
+    history.pushState({ studio: 1 }, '');
+    studioPushed = true; leaveApproved = false;
+    document.addEventListener('keydown', onStudioKey, true);
+    window.addEventListener('popstate', onStudioPop);
+    el.querySelector('.studio-close').addEventListener('click', requestClose);
+    requestAnimationFrame(() => el.classList.add('open'));
+    el.querySelector('.studio-close').focus({ preventScroll: true });
+    startPainter(version, () => studio === me, me).catch((e) => {
+      console.error(e);
+      if (studio !== me) return;
+      me.area.innerHTML = '<p class="studio-msg">Sorry, the picture could not be loaded. Please close and try again.</p>';
+    });
   }
 
-  function resetPainter() {
-    run++;
-    started = false;
+  function onStudioKey(e) {
+    if (e.key !== 'Escape' || !studio) return;
+    e.preventDefault(); e.stopPropagation();
+    if (!studio.closePops()) requestClose(); // Esc closes an open pop-up first
+  }
+
+  function requestClose() {
+    if (!studio) return;
+    if (hasUnsavedPainting() && !window.confirm(LEAVE_MSG)) return;
+    leaveApproved = true;
+    if (studioPushed) history.back(); // onStudioPop finishes the job
+    else teardownStudio();
+  }
+
+  function onStudioPop() {
+    if (!studio) return;
+    if (!leaveApproved && hasUnsavedPainting() && !window.confirm(LEAVE_MSG)) {
+      history.pushState({ studio: 1 }, ''); // stay: put the entry back
+      return;
+    }
+    studioPushed = false; leaveApproved = false;
+    teardownStudio();
+  }
+
+  function teardownStudio() {
+    const s = studio;
+    studio = null;
     hasUnsavedPainting = () => false;
-    if (!painter) return;
-    painter.innerHTML = '';
-    if (!painter.hidden) openPainter();
+    s.cleanups.forEach((fn) => fn());
+    document.removeEventListener('keydown', onStudioKey, true);
+    window.removeEventListener('popstate', onStudioPop);
+    s.inerted.forEach((n) => { n.inert = false; });
+    document.documentElement.style.overflow = s.prevOverflow;
+    s.el.classList.remove('open'); s.el.classList.add('closing');
+    if (reducedMotion.matches) s.el.remove(); else setTimeout(() => s.el.remove(), 160);
+    if (paintBtn) paintBtn.focus({ preventScroll: true });
   }
 
-  if (paintBtn && painter) paintBtn.addEventListener('click', () => {
-    painter.hidden = false;
-    painter.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    openPainter();
-  });
+  if (paintBtn) paintBtn.addEventListener('click', openStudio);
 
-  async function startPainter(version, stillWanted) {
+  async function startPainter(version, stillWanted, host) {
     const text = await getSvgText(version.svg);
     const { svg, ratio } = parseSvg(text);
     const W = 1400, H = Math.max(1, Math.round(W * ratio));
@@ -545,16 +602,68 @@
       stroke = null;
     }
 
-    // UI
-    painter.innerHTML = '';
-    const h2 = document.createElement('h2'); h2.textContent = 'Color it on screen';
-    const tip = document.createElement('p'); tip.className = 'status';
+    // UI: tools on the left (a narrow icon rail on phones), the picture on the right.
+    const { panel, area } = host;
+    panel.innerHTML = ''; area.innerHTML = '';
+    const railQuery = window.matchMedia('(max-width: 767px), (max-height: 500px)');
+    const tip = document.createElement('p'); tip.className = 'studio-tip'; tip.setAttribute('role', 'status');
     const TIPS = {
       fill: 'Pick a color, then tap any space in the picture to fill it.',
       brush: 'Pick a color and paint with your finger or mouse.',
       eraser: 'Rub over any color to wipe it away.',
     };
-    const pal = document.createElement('div'); pal.className = 'pal'; pal.setAttribute('role', 'group'); pal.setAttribute('aria-label', 'Colors');
+
+    // Icon and words on bigger screens; icon only on the phone rail (the name stays as aria-label and tooltip).
+    function sbtn(icon, label, cls, fn, words = true) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'sbtn ' + cls;
+      b.setAttribute('aria-label', label); b.title = label;
+      if (icon) { const i = document.createElement('span'); i.className = 'ico'; i.setAttribute('aria-hidden', 'true'); i.textContent = icon; b.appendChild(i); }
+      if (words) { const l = document.createElement('span'); l.className = 'lbl'; l.textContent = label; b.appendChild(l); }
+      if (fn) b.addEventListener('click', fn);
+      return b;
+    }
+
+    // Pop-ups beside the phone rail. On bigger screens their contents simply sit in the panel.
+    const pops = [];
+    function closePops(focusBack) {
+      let any = false;
+      pops.forEach(({ pop, trigger }) => {
+        if (!pop.classList.contains('open')) return;
+        any = true; pop.classList.remove('open'); trigger.setAttribute('aria-expanded', 'false');
+        if (focusBack) trigger.focus();
+      });
+      return any;
+    }
+    function makePop(pop, trigger) {
+      trigger.setAttribute('aria-haspopup', 'true'); trigger.setAttribute('aria-expanded', 'false');
+      trigger.addEventListener('click', () => {
+        const open = !pop.classList.contains('open');
+        closePops();
+        if (!open) return;
+        pop.classList.add('open'); trigger.setAttribute('aria-expanded', 'true');
+        if (railQuery.matches) {
+          const t = trigger.getBoundingClientRect();
+          pop.style.top = Math.max(52, Math.min(t.top, window.innerHeight - pop.offsetHeight - 8)) + 'px';
+        }
+      });
+      pops.push({ pop, trigger });
+    }
+    host.closePops = () => closePops(true);
+    // A tap outside an open pop-up closes it (and does not paint).
+    host.el.addEventListener('pointerdown', (e) => {
+      if (!pops.some((p) => p.pop.classList.contains('open'))) return;
+      if (e.target.closest('.s-pop, [aria-haspopup]')) return;
+      closePops();
+      if (e.target === canvas) { e.stopPropagation(); e.preventDefault(); }
+    }, true);
+
+    const colorBtn = sbtn('', 'Color', 'csw', null, false);
+    const pal = document.createElement('div'); pal.className = 's-pal s-pop'; pal.setAttribute('role', 'group'); pal.setAttribute('aria-label', 'Colors');
+    function showColor(name, hex) {
+      colorBtn.style.background = hex;
+      colorBtn.setAttribute('aria-label', 'Color: ' + name + '. Choose a color'); colorBtn.title = 'Color: ' + name;
+    }
+    showColor(PALETTE[0][0], PALETTE[0][1]);
     PALETTE.forEach(([name, hex], i) => {
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'sw'; b.style.background = hex; b.title = name;
@@ -563,41 +672,50 @@
         color = hex;
         pal.querySelectorAll('.sw').forEach((s) => s.setAttribute('aria-pressed', 'false'));
         b.setAttribute('aria-pressed', 'true');
+        showColor(name, hex);
+        closePops(true);
         if (mode === 'eraser') setMode('brush');
       });
       pal.appendChild(b);
     });
+    makePop(pal, colorBtn);
 
-    const modes = document.createElement('div'); modes.className = 'ptools'; modes.setAttribute('role', 'group'); modes.setAttribute('aria-label', 'Tool');
+    const modes = document.createElement('div'); modes.className = 's-tgrp'; modes.setAttribute('role', 'group'); modes.setAttribute('aria-label', 'Tool');
     const modeBtns = {};
-    [['fill', '🪣 Fill'], ['brush', '🖌️ Brush'], ['eraser', '🩹 Eraser']].forEach(([m, label]) => {
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn tool'; b.textContent = label;
-      b.addEventListener('click', () => setMode(m));
+    [['fill', '🪣', 'Fill'], ['brush', '🖌️', 'Brush'], ['eraser', '🩹', 'Eraser']].forEach(([m, icon, label]) => {
+      const b = sbtn(icon, label, 'tool', () => { closePops(); setMode(m); });
       modes.appendChild(b); modeBtns[m] = b;
     });
 
-    const opts = document.createElement('div'); opts.className = 'ptools popts';
+    const opts = document.createElement('div'); opts.className = 's-opts s-pop';
+    const sizes = document.createElement('div'); sizes.className = 's-sizes'; sizes.setAttribute('role', 'group'); sizes.setAttribute('aria-label', 'Brush size');
+    const sizeBtn = sbtn('', 'Brush size', 'szbtn', null, false);
+    const sizeDot = document.createElement('span'); sizeDot.className = 'dot'; sizeDot.setAttribute('aria-hidden', 'true');
+    sizeBtn.appendChild(sizeDot);
+    const showSize = () => { sizeDot.style.width = sizeDot.style.height = Math.round(6 + size / 3) + 'px'; };
+    showSize();
     const sizeBtns = [];
     SIZES.forEach(([name, px]) => {
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn size';
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'sbtn size';
       b.setAttribute('aria-label', name + ' brush'); b.title = name;
       const dot = document.createElement('span'); dot.className = 'dot';
       dot.style.width = dot.style.height = Math.round(6 + px / 3) + 'px';
       b.appendChild(dot);
-      b.addEventListener('click', () => { size = px; sizeBtns.forEach(([bb, p]) => bb.setAttribute('aria-pressed', String(p === px))); sizeRing(); });
-      opts.appendChild(b); sizeBtns.push([b, px]);
+      b.addEventListener('click', () => { size = px; sizeBtns.forEach(([bb, p]) => bb.setAttribute('aria-pressed', String(p === px))); showSize(); sizeRing(); });
+      sizes.appendChild(b); sizeBtns.push([b, px]);
     });
     sizeBtns.forEach(([bb, p]) => bb.setAttribute('aria-pressed', String(p === size)));
-    const lab = document.createElement('label'); lab.className = 'inside';
-    const chk = document.createElement('input'); chk.type = 'checkbox'; chk.checked = true;
+    const lab = document.createElement('label'); lab.className = 's-inside';
+    const chk = document.createElement('input'); chk.type = 'checkbox'; chk.checked = true; chk.setAttribute('role', 'switch');
     chk.addEventListener('change', () => { inside = chk.checked; });
     lab.append(chk, document.createTextNode(' Stay inside the lines'));
-    opts.appendChild(lab);
+    opts.append(sizes, lab);
+    makePop(opts, sizeBtn);
 
     function setMode(m) {
       mode = m;
       Object.entries(modeBtns).forEach(([k, b]) => b.setAttribute('aria-pressed', String(k === m)));
-      opts.hidden = m === 'fill';
+      opts.hidden = sizeBtn.hidden = m === 'fill';
       tip.textContent = TIPS[m];
       canvas.style.touchAction = m === 'fill' ? 'manipulation' : 'none';
       canvas.style.cursor = m === 'fill' ? 'crosshair' : 'none';
@@ -607,9 +725,7 @@
       sizeRing();
     }
 
-    const tools = document.createElement('div'); tools.className = 'ptools';
-    const mk = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.textContent = label; b.addEventListener('click', fn); tools.appendChild(b); return b; };
-    const undoBtn = mk('↩️ Undo', () => {
+    const undoBtn = sbtn('↩️', 'Undo', 'undo', () => {
       const step = undo.pop(); if (!step) return;
       for (let k = 0; k < step.idx.length; k++) {
         const f = step.idx[k] * 3; fill[f] = step.prev[k * 3]; fill[f + 1] = step.prev[k * 3 + 1]; fill[f + 2] = step.prev[k * 3 + 2];
@@ -618,14 +734,39 @@
       render(step.idx); undoBtn.disabled = undo.length === 0;
     });
     undoBtn.disabled = true;
-    mk('🔄 Start again', () => { fill.fill(255); undo.length = 0; undoBtn.disabled = true; render(); });
-    mk('💾 Save picture', () => {
+    const moreBtn = sbtn('⋯', 'More', 'morebtn', null, false);
+    const more = document.createElement('div'); more.className = 's-more s-pop';
+    more.appendChild(sbtn('🔄', 'Start again', 'again', () => { closePops(); fill.fill(255); undo.length = 0; undoBtn.disabled = true; render(); }));
+    more.appendChild(sbtn('💾', 'Save picture', 'save', () => {
+      closePops();
       canvas.toBlob((blob) => {
         if (!blob) return;
         saveBlob(blob, version.file + '-my-coloring.png');
         changed = false;
       }, 'image/png');
-    });
+    }));
+    makePop(more, moreBtn);
+
+    // The colored example: a small floating card in the corner of the picture area.
+    let exampleCard = null;
+    if (version.sample) {
+      const card = exampleCard = document.createElement('figure'); card.className = 'ex-card'; card.hidden = true;
+      const zoom = document.createElement('button'); zoom.type = 'button'; zoom.className = 'ex-zoom';
+      zoom.setAttribute('aria-label', 'Make the example bigger or smaller'); zoom.setAttribute('aria-pressed', 'false');
+      const im = new Image(); im.alt = 'Colored example of ' + page.name; im.src = version.sample;
+      zoom.appendChild(im);
+      const x = document.createElement('button'); x.type = 'button'; x.className = 'ex-x'; x.setAttribute('aria-label', 'Close the example');
+      card.append(zoom, x);
+      const exBtn = sbtn('🖼️', 'Show example', 'ex', null);
+      exBtn.setAttribute('aria-pressed', 'false');
+      const showExample = (on) => { card.hidden = !on; exBtn.setAttribute('aria-pressed', String(on)); if (!on) { card.classList.remove('big'); zoom.setAttribute('aria-pressed', 'false'); } };
+      exBtn.addEventListener('click', () => { closePops(); showExample(card.hidden); });
+      x.addEventListener('click', () => showExample(false));
+      zoom.addEventListener('click', () => zoom.setAttribute('aria-pressed', String(card.classList.toggle('big'))));
+      // No picture, no button.
+      im.addEventListener('error', () => { exBtn.remove(); card.remove(); });
+      more.appendChild(exBtn);
+    }
     const wrap = document.createElement('div'); wrap.className = 'canvas-wrap'; wrap.appendChild(canvas);
 
     /* ----- circle cursor for brush and eraser ----- */
@@ -687,7 +828,29 @@
     canvas.addEventListener('lostpointercapture', stop);
 
     setMode('fill');
-    painter.append(h2, tip, modes, opts, pal, tools, wrap);
+    panel.append(modes, colorBtn, sizeBtn, opts, pal, undoBtn, moreBtn, more, tip);
+    area.appendChild(wrap);
+    if (exampleCard) area.appendChild(exampleCard);
+
+    // Show the whole picture: size the canvas element (not its pixels) to fit the area.
+    function fit() {
+      const cs = getComputedStyle(area);
+      const w = area.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const h = area.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      if (w < 1 || h < 1) return;
+      const k = Math.min(w / W, h / H);
+      canvas.style.width = Math.floor(W * k) + 'px';
+      canvas.style.height = Math.floor(H * k) + 'px';
+    }
+    fit();
+    if (window.ResizeObserver) { const ro = new ResizeObserver(fit); ro.observe(area); host.cleanups.push(() => ro.disconnect()); }
+    window.addEventListener('resize', fit);
+    window.addEventListener('orientationchange', fit);
+    host.cleanups.push(() => {
+      window.removeEventListener('resize', fit);
+      window.removeEventListener('orientationchange', fit);
+      cancelAnimationFrame(raf); cancelAnimationFrame(ringRaf); clearTimeout(flashTimer);
+    });
   }
 
   /* ---------- age versions ---------- */
@@ -723,8 +886,6 @@
   verButtons.forEach((b) => b.addEventListener('click', () => {
     const v = page.versions.find((x) => x.key === b.dataset.ver);
     if (!v || v === current) return;
-    if (hasUnsavedPainting() && !window.confirm('Your painting is not saved. Switch anyway and lose it?')) return;
     showVersion(v);
-    resetPainter();
   }));
 })();
