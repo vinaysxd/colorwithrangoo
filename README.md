@@ -3,8 +3,8 @@
 The public site at colorandlearn.<your-subdomain>.workers.dev.
 
 ## How it stays read-only
-This Worker has **no database and no storage connection**. It can only call three read
-functions in your Studio (`listPublished`, `getPage`, `getFile`) through a private
+This Worker has **no database and no storage connection**. It can only call four read
+functions in your Studio (`listPublished`, `listCategories`, `getPage`, `getFile`) through a private
 service binding. Every write happens in the Studio, so the website can't change anything.
 Only pages you publish in the Studio appear on the site.
 
@@ -19,13 +19,18 @@ Only pages you publish in the Studio appear on the site.
 4. **Open the site** at `https://colorandlearn.<your-subdomain>.workers.dev`.
 5. **Publish a page** in the Studio. It shows on the website within about 5 minutes.
 
-## Adding habitats and categories
-Edit `src/catalog.js`, commit and push. A page joins a category when its ID starts with
-the category ID, for example `forest-animals-red-fox` goes into `forest-animals`.
+## Categories, themes and Pinterest
+- Categories are managed in the Studio (name, group, blurb, order, hidden). A group named after
+  a habitat puts the category there; a holiday group or ID goes under Seasonal; anything else,
+  and pages of hidden or deleted categories, are listed under More.
+- Habitat names and emoji are in `src/catalog.js`.
+- A page with a theme is also listed at `/theme/<theme>`.
+- Pinterest RSS feeds are at `/feeds/pinterest/<board>.xml`; `/feeds/pinterest/index.json` lists
+  the boards. A page appears once it has a board and a `pin.jpg`.
 
 ## Files
 - `src/worker.js`: routes, page HTML, sitemap, image proxy.
-- `src/catalog.js`: habitats, categories and fact labels.
+- `src/catalog.js`: habitats, age labels, fact labels and a stand-in category list.
 - `public/assets/app.js`: PDF maker (jsPDF + svg2pdf, fonts embedded) and on-screen coloring.
 - `public/assets/style.css`, `public/fonts`, `public/vendor`.
 - `studio-addon/public-reader.js`: a copy of the code the Studio prompt adds.

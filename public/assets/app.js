@@ -4,8 +4,6 @@
   const dataEl = document.getElementById('page-data');
   if (!dataEl) return;
   const page = JSON.parse(dataEl.textContent);
-  // The age version on screen. Pages without versions have just one.
-  let current = page.versions.find((v) => v.key === page.current) || page.versions[0];
   const statusEl = document.getElementById('status');
   const say = (msg) => { if (statusEl) statusEl.textContent = msg || ''; };
 
@@ -178,10 +176,10 @@
     footer(doc, 'Coloring page');
   }
 
-  async function buildPdf(version) {
+  async function buildPdf() {
     await loadScript('/vendor/jspdf.umd.min.js');
     await loadScript('/vendor/svg2pdf.umd.min.js');
-    const [fonts, svgText] = await Promise.all([getFonts(), getSvgText(version.svg)]);
+    const [fonts, svgText] = await Promise.all([getFonts(), getSvgText(page.svg)]);
     const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
     FONT_FILES.forEach(([url, family, style], i) => {
       const file = url.split('/').pop();
@@ -189,7 +187,7 @@
       doc.addFont(file, family, style);
     });
     doc.setProperties({ title: page.name + ' coloring page and facts', creator: page.site, subject: 'Coloring page' });
-    factSheet(doc, version.age);
+    factSheet(doc, page.age);
     await coloringPage(doc, svgText);
     return doc;
   }
@@ -199,9 +197,8 @@
     dl.disabled = true;
     say('Preparing your PDF…');
     try {
-      const version = current;
-      const doc = await buildPdf(version);
-      doc.save(version.file + '-rangoo.pdf');
+      const doc = await buildPdf();
+      doc.save(page.id + '-rangoo.pdf');
       say('Your PDF is downloading. Page 1 is the fact sheet, page 2 is the coloring page.');
     } catch (e) {
       console.error(e);
@@ -212,8 +209,8 @@
   });
 
   /* ---------- PNG download (A4 at 300 dpi) ---------- */
-  async function buildPng(version) {
-    const { svg, vb, ratio } = parseSvg(await getSvgText(version.svg));
+  async function buildPng() {
+    const { svg, vb, ratio } = parseSvg(await getSvgText(page.svg));
     const landscape = vb[2] > vb[3];
     const W = landscape ? 3508 : 2480, H = landscape ? 2480 : 3508;
     // Fit inside 5% margins without cropping.
@@ -252,8 +249,7 @@
     png.disabled = true;
     say('Preparing your picture…');
     try {
-      const version = current;
-      saveBlob(await buildPng(version), version.file + '-rangoo.png');
+      saveBlob(await buildPng(), page.id + '-rangoo.png');
       say('Your picture is downloading.');
     } catch (e) {
       console.error(e);
@@ -283,7 +279,6 @@
   // which is why leaving asks first when there is something unsaved.
   function openStudio() {
     if (studio) return;
-    const version = current;
     const el = document.createElement('div');
     el.className = 'studio';
     el.setAttribute('role', 'dialog');
@@ -295,10 +290,6 @@
       + '<div class="studio-area"><p class="studio-msg">Loading the picture…</p></div>';
     const title = el.querySelector('.studio-title');
     title.textContent = page.name;
-    if (version.key && page.versions.length > 1) {
-      const small = document.createElement('small'); small.textContent = version.age;
-      title.append(' ', small);
-    }
     const root = document.documentElement;
     const me = studio = {
       el, panel: el.querySelector('.studio-tools'), area: el.querySelector('.studio-area'),
@@ -316,7 +307,7 @@
     el.querySelector('.studio-close').addEventListener('click', requestClose);
     requestAnimationFrame(() => el.classList.add('open'));
     el.querySelector('.studio-close').focus({ preventScroll: true });
-    startPainter(version, () => studio === me, me).catch((e) => {
+    startPainter(() => studio === me, me).catch((e) => {
       console.error(e);
       if (studio !== me) return;
       me.area.innerHTML = '<p class="studio-msg">Sorry, the picture could not be loaded. Please close and try again.</p>';
@@ -363,8 +354,8 @@
 
   if (paintBtn) paintBtn.addEventListener('click', openStudio);
 
-  async function startPainter(version, stillWanted, host) {
-    const text = await getSvgText(version.svg);
+  async function startPainter(stillWanted, host) {
+    const text = await getSvgText(page.svg);
     const { svg, ratio } = parseSvg(text);
     const W = 1400, H = Math.max(1, Math.round(W * ratio));
     svg.setAttribute('width', String(W)); svg.setAttribute('height', String(H));
@@ -741,7 +732,7 @@
       closePops();
       canvas.toBlob((blob) => {
         if (!blob) return;
-        saveBlob(blob, version.file + '-my-coloring.png');
+        saveBlob(blob, page.id + '-my-coloring.png');
         changed = false;
       }, 'image/png');
     }));
@@ -749,11 +740,11 @@
 
     // The colored example: a small floating card in the corner of the picture area.
     let exampleCard = null;
-    if (version.sample) {
+    if (page.sample) {
       const card = exampleCard = document.createElement('figure'); card.className = 'ex-card'; card.hidden = true;
       const zoom = document.createElement('button'); zoom.type = 'button'; zoom.className = 'ex-zoom';
       zoom.setAttribute('aria-label', 'Make the example bigger or smaller'); zoom.setAttribute('aria-pressed', 'false');
-      const im = new Image(); im.alt = 'Colored example of ' + page.name; im.src = version.sample;
+      const im = new Image(); im.alt = 'Colored example of ' + page.name; im.src = page.sample;
       zoom.appendChild(im);
       const x = document.createElement('button'); x.type = 'button'; x.className = 'ex-x'; x.setAttribute('aria-label', 'Close the example');
       card.append(zoom, x);
@@ -853,39 +844,17 @@
     });
   }
 
-  /* ---------- age versions ---------- */
+  /* ---------- colored example on the page ---------- */
   const sampleBox = document.getElementById('sample');
-  const sampleImg = sampleBox && sampleBox.querySelector('img');
-  if (sampleImg) {
+  const sampleDlg = document.getElementById('sample-dlg');
+  if (sampleBox && sampleDlg) {
+    const thumb = sampleBox.querySelector('img');
     // Hide the example rather than show a broken picture.
-    sampleImg.addEventListener('error', () => { sampleBox.hidden = true; });
-    if (sampleImg.getAttribute('src') && sampleImg.complete && !sampleImg.naturalWidth) sampleBox.hidden = true;
+    const gone = () => { sampleBox.hidden = true; };
+    thumb.addEventListener('error', gone);
+    if (thumb.complete && !thumb.naturalWidth) gone();
+    sampleBox.querySelector('button').addEventListener('click', () => sampleDlg.showModal());
+    // A tap on the dark area around the dialog closes it too (Esc and Close already do).
+    sampleDlg.addEventListener('click', (e) => { if (e.target === sampleDlg) sampleDlg.close(); });
   }
-
-  function showVersion(v) {
-    current = v;
-    const art = document.querySelector('#art-box img');
-    art.src = v.img; art.alt = v.alt;
-    document.getElementById('print').href = v.print;
-    document.getElementById('pin').href = v.pin;
-    const age = document.getElementById('age');
-    if (age) age.textContent = v.age;
-    if (sampleBox) {
-      sampleBox.hidden = !v.sample;
-      sampleImg.alt = 'Colored example: ' + v.alt;
-      if (v.sample) sampleImg.src = v.sample; else sampleImg.removeAttribute('src');
-    }
-    verButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.ver === v.key)));
-    say('');
-    const url = new URL(location.href);
-    url.searchParams.set('age', v.key);
-    history.replaceState(null, '', url);
-  }
-
-  const verButtons = [...document.querySelectorAll('.ver-switch button')];
-  verButtons.forEach((b) => b.addEventListener('click', () => {
-    const v = page.versions.find((x) => x.key === b.dataset.ver);
-    if (!v || v === current) return;
-    showVersion(v);
-  }));
 })();
