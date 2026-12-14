@@ -60,6 +60,20 @@
     return [subject, page.category, page.site].filter(Boolean).join(' · ');
   }
 
+  // The square "Rangoo #42" box, top right of every sheet: 2 cm, set in from the corner. Points on the PDF.
+  const BOX = { side: 20 * 72 / 25.4, right: 24, top: 18 };
+  function drawNumberBox(doc) {
+    const n = page.picture_number;
+    if (!n) return;
+    const s = BOX.side, x = doc.internal.pageSize.getWidth() - BOX.right - s, y = BOX.top, mid = x + s / 2, big = '#' + n;
+    doc.setDrawColor(0); doc.setLineWidth(0.8); doc.setFillColor(255, 255, 255); doc.rect(x, y, s, s, 'FD');
+    doc.setTextColor(0); doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text('Rangoo', mid, y + 16, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    let size = 24; doc.setFontSize(size);
+    while (size > 10 && doc.getTextWidth(big) > s - 8) doc.setFontSize(--size);
+    doc.text(big, mid, y + 42, { align: 'center' });
+  }
+
   function factHTML() {
     const f = page.facts, name = page.name;
     const rows = [['Home', 'home'], ['Food', 'food'], ['Size', 'size'], ['Skill', 'skill'], ['Wow!', 'wow']].filter(([, k]) => f[k])
@@ -74,7 +88,7 @@
     if (page.listFromDrawing && !/\b(find|spot)\b/i.test(act)) actTitle = 'Can you find these?';
     const know = String(f.know || '').replace(/^\s*did you know\s*[?:,.\-–—]*\s*/i, '');
     const knowT = know.charAt(0).toUpperCase() + know.slice(1);
-    return '<div class="pg fs"><div class="chapter">' + esc(page.category) + '</div><div class="h1 ' + (name.length > 12 ? 'long' : '') + '">' + esc(name) + '</div>'
+    return '<div class="pg fs' + (page.picture_number ? ' numbered' : '') + '"><div class="chapter">' + esc(page.category) + '</div><div class="h1 ' + (name.length > 12 ? 'long' : '') + '">' + esc(name) + '</div>'
       + '<p class="intro">' + esc(page.intro) + '</p><div class="rows">' + rows + '</div>'
       + (knowT ? '<div class="bx"><h4>Did you know?</h4><p>' + esc(knowT) + '</p></div>' : '')
       + (cols ? '<div class="bx"><h4>Color guide</h4><p class="hint">Color each circle, then use these colors on the next page.</p><div class="swg">' + cols + '</div></div>' : '')
@@ -168,7 +182,8 @@
       // page 2: coloring page, kept as true vectors
       doc.addPage('a4');
       const QR = 18 * 72 / 25.4, qrX = W - 24 - QR, qrY = H - 14 - QR; // 18 mm, bottom right
-      const top = 22, boxW = W - 48;
+      // a numbered sheet starts its picture under the number box
+      const top = page.picture_number ? BOX.top + BOX.side + 6 : 22, boxW = W - 48;
       const boxH = page.picture_number ? qrY - 8 - top : H - top - 42; // the art stops above the code
       const vb = svg.getAttribute('viewBox').split(/[\s,]+/).map(Number);
       const r = Math.min(boxW / vb[2], boxH / vb[3]), w = vb[2] * r, h = vb[3] * r;
@@ -181,8 +196,10 @@
       if (page.picture_number) drawQr(doc, qrX, qrY, QR);
       // the sheet count of this PDF, bottom left; not the picture's number
       const sheetsIn = doc.getNumberOfPages();
-      for (let i = 1; sheetsIn > 1 && i <= sheetsIn; i++) {
+      for (let i = 1; i <= sheetsIn; i++) {
         doc.setPage(i);
+        drawNumberBox(doc);
+        if (sheetsIn < 2) continue;
         doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(0);
         doc.text(i + ' / ' + sheetsIn, 24, H - 20);
       }

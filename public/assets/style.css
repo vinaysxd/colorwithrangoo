@@ -120,6 +120,8 @@ h2 a { color: inherit; text-decoration: none; }
 .pg .chapter { display: inline-block; font-size: 16px; font-weight: 600; border: 2.5px solid #000; border-radius: 30px; padding: 2px 14px; }
 .pg .h1 { font-family: 'Archivo Black', sans-serif; font-size: 58px; line-height: 1.05; margin: 10px 0 4px; letter-spacing: 1px; }
 .pg .h1.long { font-size: 44px; }
+/* the title keeps clear of the number box, drawn on the PDF in the top right corner */
+.pg.numbered .chapter, .pg.numbered .h1 { margin-right: 60px; }
 .pg .intro { font-size: var(--if); font-weight: 600; margin: 0 0 12px; }
 .pg .rows { border-top: 2.5px solid #000; }
 .pg .fr { display: flex; align-items: center; gap: 16px; padding: 7px 0; border-bottom: 1.5px dashed #000; font-size: var(--rf); line-height: 1.28; }
@@ -140,6 +142,14 @@ h2 a { color: inherit; text-decoration: none; }
 @media (max-width: 600px) { .search { flex: 1 1 100%; max-width: 100%; margin-left: 0; order: 3; } .top-in > .find { margin-left: auto; } .tiles { grid-template-columns: 1fr 1fr; } .grid { grid-template-columns: 1fr 1fr; gap: 12px; } .tile { min-height: 0; padding: 14px; } }
 /* phones: the number box stays beside the logo */
 @media (max-width: 600px) { .top-in { column-gap: 8px; } .top-in > .find { flex: 1 1 164px; min-width: 0; max-width: 206px; } .top-in > .find input { flex: 1; width: 100%; min-width: 0; padding-left: 10px; } .top-in > .find input::placeholder { font-size: 12px; } }
+/* header: the hint hangs below the number box without moving it, so box, logo and search share one centre line */
+.top-in > .find { position: relative; }
+.top-in > .find .find-hint { position: absolute; top: calc(100% + 2px); right: 0; max-width: none; margin: 0; white-space: nowrap; }
+@media (min-width: 601px) { .top-in { flex-wrap: nowrap; } .top-in > .find { flex: none; } .top-in > .find input { width: 192px; } .search { flex: 1 1 0; } .top-in:has(> .find) { padding-top: 12px; padding-bottom: 22px; } }
+/* phones: no room under the box (the search row is there), so the placeholder is the hint */
+@media (max-width: 600px) { .top-in > .find .find-hint { width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); } }
+@media (max-width: 374px) { .top-in > .find input { padding-left: 8px; } .top-in > .find button { min-width: 44px; } }
+@media (max-width: 359px) { .top-in { padding-left: 12px; padding-right: 12px; } .logo { font-size: 19px; gap: 5px; } .top-in > .find button { min-width: 40px; } .top-in > .find input { padding-left: 8px; } .top-in > .find input::placeholder { font-size: 11px; } }
 
 /* ---------- full-screen coloring studio ---------- */
 .studio {

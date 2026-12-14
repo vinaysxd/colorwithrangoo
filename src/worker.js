@@ -378,7 +378,7 @@ ${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imag
 <meta name="theme-color" content="#2f5d3a">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=19">
+<link rel="stylesheet" href="/assets/style.css?v=20">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body>
@@ -404,7 +404,7 @@ ${body}
     ${siteLinks()}
   </div>
 </footer>
-<script src="/assets/app.js?v=19" defer></script>
+<script src="/assets/app.js?v=20" defer></script>
 ${scripts}
 </body>
 </html>`;
@@ -949,12 +949,17 @@ body { display: flex; flex-direction: column; overflow: hidden; font: 10pt syste
 img { flex: 1 1 0; min-height: 0; width: 100%; object-fit: contain; }
 p { margin: 2mm 0 0; }
 p small { font-size: 8pt; }
+.numbox { flex: none; align-self: flex-end; box-sizing: border-box; width: 2cm; height: 2cm; margin: 0.5mm 1mm 2mm 0; border: 0.3mm solid #000; background: #fff; color: #000; display: flex; flex-direction: column; justify-content: center; line-height: 1.1; }
+.numbox small { font-size: 9pt; }
+.numbox b { font: bold 22pt Helvetica, Arial, sans-serif; }
+.numbox b.wide { font-size: 16pt; }
 .site-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 14px; padding: 2mm 0; }
 .site-links a { color: #2f5d3a; padding: 6px 0; }
 @media print { .site-links { display: none; } }
 </style>
 </head>
 <body>
+${p.picture_number ? `<div class="numbox"><small>${esc(SITE.name)}</small><b${p.picture_number > 999 ? ' class="wide"' : ''}>#${p.picture_number}</b></div>` : ''}
 <img id="art" src="${src}" alt="${esc(p.altText)}">
 <p>${p.picture_number ? `${pictureLabel(p.picture_number)} · ${esc(SITE.domain)}/${p.picture_number}` : `${esc(p.name)} · ${esc(SITE.domain)}`} <small>· Questions? ${esc(SITE.email)}</small></p>
 ${siteLinks()}
