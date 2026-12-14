@@ -375,7 +375,7 @@ ${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imag
 <meta name="theme-color" content="#2f5d3a">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=13">
+<link rel="stylesheet" href="/assets/style.css?v=14">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body>
@@ -400,7 +400,7 @@ ${body}
     <nav aria-label="Footer">${navGroups.map(g => `<a href="/habitat/${g.id}">${esc(g.name)}</a>`).join('')}<a href="/privacy">Privacy</a></nav>
   </div>
 </footer>
-<script src="/assets/app.js?v=14" defer></script>
+<script src="/assets/app.js?v=15" defer></script>
 ${scripts}
 </body>
 </html>`;
@@ -678,7 +678,7 @@ function renderPrivacy(url) {
   <h2>Page-view statistics</h2>
   <p>We count page views with Cloudflare Web Analytics. The numbers are anonymous and are not used to follow anyone from site to site.</p>
   <h2>Coloring on screen</h2>
-  <p>Your coloring stays on your own device. It is never sent to us.</p>
+  <p>Your coloring stays on your own device. It is never sent to us. The colors you used last are also remembered on your device, so they are there next time.</p>
   <h2>Artwork</h2>
   <p>The artwork and texts on this site are AI-assisted and reviewed before they are published.</p>
 </section>`;
@@ -720,7 +720,7 @@ async function renderPage(env, ctx, id, url) {
     + `&description=${encodeURIComponent(pinText.slice(0, 500))}`;
   // everything the PDF, PNG and coloring scripts need
   const pageData = {
-    id: p.id, num: p.num, name: p.name, subject: p.subject, category: categoryName,
+    id: p.id, num: p.num, name: p.name, subject: p.subject, category: categoryName, age: p.age,
     intro: p.intro, facts: p.facts, colours: p.colours, finds,
     activity: p.activity, listFromDrawing: Boolean(p.record.checklist?.length),
     site: SITE.domain, svg: fileUrl(p, 'art.svg'), sample,
