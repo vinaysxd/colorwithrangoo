@@ -378,7 +378,7 @@ ${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imag
 <meta name="theme-color" content="#2f5d3a">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=20">
+<link rel="stylesheet" href="/assets/style.css?v=21">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body>
@@ -404,7 +404,7 @@ ${body}
     ${siteLinks()}
   </div>
 </footer>
-<script src="/assets/app.js?v=20" defer></script>
+<script src="/assets/app.js?v=21" defer></script>
 ${scripts}
 </body>
 </html>`;

@@ -420,9 +420,13 @@
     const N = W * H;
     const lum = new Uint8Array(N);
     for (let i = 0, j = 0; i < N; i++, j += 4) lum[i] = (src.data[j] * 0.299 + src.data[j + 1] * 0.587 + src.data[j + 2] * 0.114) | 0;
-    // A pixel is "line" if it is darker than LINE. Lines are then thickened by GAP pixels
-    // (only for deciding where paint may flow), which seals small gaps in traced outlines.
+    // A pixel is "line" if it is darker than LINE. Lines are thickened by GAP pixels only to
+    // decide where one space ends and the next begins, which seals small gaps in traced outlines.
     const LINE = 200, GAP = 3;
+    const SPECK = 30;   // a white spot smaller than this is not a space of its own
+    const UNDER = 2;    // color runs this far under a line, so no pale rim is left beside it
+    const SMALL = 0.004; // share of the page: a closed shape up to this size is always one space
+    const POCKET = 600; // a smaller piece cut off only by the thickening joins the space beside it
     function thicken(gap) {
       const base = new Uint8Array(N), tmp = new Uint8Array(N), w = new Uint8Array(N);
       for (let i = 0; i < N; i++) base[i] = lum[i] < LINE ? 1 : 0;
@@ -447,9 +451,110 @@
       }
       return w;
     }
-    const wall = thicken(GAP);   // for Fill: seals gaps up to ~6 px
+
+    // The fill map: which space every pixel belongs to. The picture on screen is not changed by
+    // it; it only says where color goes (and color is multiplied by the line art when drawn).
+    function spaceMap(gap) {
+      const wall = thicken(gap), map = new Int32Array(N), queue = new Int32Array(N);
+      const white = new Uint8Array(N), dark = new Uint8Array(N), free = new Uint8Array(N);
+      for (let i = 0; i < N; i++) { white[i] = lum[i] >= LINE ? 1 : 0; dark[i] = 1 - white[i]; free[i] = 1 - wall[i]; }
+      let count = 0, tail = 0;
+      // Spaces grow from the queued pixels into every unclaimed neighbour that "open" allows:
+      // as far as they can, or (with "end") one step from the pixels queued before it.
+      // Written out flat, because it runs millions of times.
+      const grow = (head, open, end) => {
+        for (; head < (end || tail); head++) {
+          const i = queue[head], l = map[i], x = i % W;
+          let n = i - 1;
+          if (x > 0 && !map[n] && open[n]) { map[n] = l; queue[tail++] = n; }
+          n = i + 1;
+          if (x < W - 1 && !map[n] && open[n]) { map[n] = l; queue[tail++] = n; }
+          n = i - W;
+          if (n >= 0 && !map[n] && open[n]) { map[n] = l; queue[tail++] = n; }
+          n = i + W;
+          if (n < N && !map[n] && open[n]) { map[n] = l; queue[tail++] = n; }
+        }
+      };
+      const around = (i) => { const x = i % W; return [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W < N ? i + W : -1]; };
+      // 1. A small shape closed by the real lines (an eye, a bow, a stripe) is one space, however
+      //    narrow its waist. A white spot smaller than SPECK is not a space at all.
+      const specks = [], large = [];
+      for (let s = 0; s < N; s++) {
+        if (map[s] || !white[s]) continue;
+        const from = tail;
+        map[s] = count + 1; queue[tail++] = s;
+        grow(from, white);
+        if (tail - from >= SPECK && tail - from <= N * SMALL) { count++; continue; }
+        const spot = queue.slice(from, tail); tail = from; // set aside: not a space yet
+        for (const i of spot) map[i] = -1;
+        (spot.length < SPECK ? specks : large).push(spot);
+      }
+      for (const spot of large) for (const i of spot) map[i] = 0;
+      // 2. the big ones are split as the thickened lines see them, which closes small gaps in outlines
+      const first = tail;
+      for (let s = 0; s < N; s++) {
+        if (!free[s] || map[s]) continue;
+        const from = tail;
+        map[s] = ++count; queue[tail++] = s;
+        grow(from, free);
+      }
+      // 3. back out over their white, right up to the real lines; two spaces meet half way in a gap
+      grow(first, white);
+      for (const spot of large) { // a big shape that was too thin all over for the thickened lines
+        if (map[spot[0]]) continue;
+        count++;
+        for (const i of spot) if (!map[i]) { map[i] = count; queue[tail++] = i; }
+      }
+      // a crumb pinched off a big space (no line between them) would stay white: give it back
+      const size = new Int32Array(count + 1), crumbs = new Map();
+      for (let k = first; k < tail; k++) size[map[queue[k]]]++;
+      for (let k = first; k < tail; k++) {
+        const i = queue[k], l = map[i];
+        if (size[l] >= POCKET) continue;
+        if (!crumbs.has(l)) crumbs.set(l, []);
+        crumbs.get(l).push(i);
+      }
+      for (const [l, px] of [...crumbs].sort((a, b) => a[1].length - b[1].length)) {
+        let to = 0;
+        for (const i of px) if (white[i]) for (const n of around(i)) if (n >= 0 && white[n] && map[n] > 0 && map[n] !== l && (!to || size[map[n]] > size[to])) to = map[n];
+        if (!to) continue;
+        for (const i of px) map[i] = to;
+        size[to] += px.length;
+        if (crumbs.has(to)) for (const i of px) crumbs.get(to).push(i);
+      }
+      // 4. a speck takes the color of the nearest space
+      for (const spot of specks) {
+        const seen = new Set(spot); let edge = spot, to = 0;
+        for (let step = 0; step < 12 && !to && edge.length; step++) {
+          const next = [];
+          for (const i of edge) for (const n of around(i)) {
+            if (n < 0 || seen.has(n)) continue;
+            seen.add(n); next.push(n);
+            if (map[n] > 0 && !to) to = map[n];
+          }
+          edge = next;
+        }
+        for (const i of spot) { map[i] = to; if (to) queue[tail++] = i; }
+      }
+      // 5. a little way under the lines
+      for (let step = 0, from = 0; step < UNDER; step++) {
+        const end = tail;
+        grow(from, dark, end);
+        from = end;
+      }
+      // the pixels of each space, listed once so that a tap is instant
+      const start = new Int32Array(count + 2);
+      for (let i = 0; i < N; i++) if (map[i] > 0) start[map[i] + 1]++;
+      for (let l = 1; l <= count + 1; l++) start[l] += start[l - 1];
+      const cells = new Int32Array(start[count + 1]), at = start.slice();
+      for (let i = 0; i < N; i++) if (map[i] > 0) cells[at[map[i]]++] = i;
+      return { map, pixels: (l) => cells.subarray(start[l], start[l + 1]) };
+    }
+    // for Fill: seals gaps up to ~6 px. Made just after the picture is shown (or by an earlier tap).
+    let fillMap = null;
+    const spaces = () => fillMap || (fillMap = spaceMap(GAP));
     const BRUSH_GAP = 2;
-    let brushWall = null;        // for the brush: lighter, so fur strokes don't box it in (made on first use)
+    let brushSpaces = null;         // for the brush: lighter, so fur strokes don't box it in (made on first use)
     const fill = new Uint8ClampedArray(N * 3).fill(255);
     const out = ctx.createImageData(W, H);
     const undo = [];
@@ -471,72 +576,28 @@
 
     function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
 
-    function seedAt(x, y, wl = wall) {
-      if (!wl[y * W + x]) return y * W + x;
+    // The tapped pixel, or for a tap on a line the nearest pixel that belongs to a space.
+    function seedAt(x, y, m) {
+      if (m.map[y * W + x]) return y * W + x;
       for (let r = 1; r <= 10; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
         const xx = x + dx, yy = y + dy;
-        if (xx >= 0 && yy >= 0 && xx < W && yy < H && !wl[yy * W + xx]) return yy * W + xx;
+        if (xx >= 0 && yy >= 0 && xx < W && yy < H && m.map[yy * W + xx]) return yy * W + xx;
       }
       return -1;
-    }
-
-    // Tiny spaces (an eye, a spot) can disappear under the thickened lines.
-    // For those, flood using the real lines, but only if the space stays small.
-    function smallSpace(start) {
-      if (lum[start] < LINE) return null;
-      const cap = Math.round(N * 0.004);
-      const seen = new Uint8Array(N); const stack = [start]; seen[start] = 1; const out = [];
-      while (stack.length) {
-        const i = stack.pop(); out.push(i);
-        if (out.length > cap) return null;
-        const x = i % W;
-        for (const n of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) if (n >= 0 && n < N && !seen[n] && lum[n] >= LINE) { seen[n] = 1; stack.push(n); }
-      }
-      for (const i of out.slice()) { const x = i % W; for (const n of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) if (n >= 0 && n < N && !seen[n] && lum[n] >= 70) { seen[n] = 1; out.push(n); } }
-      return out;
-    }
-
-    function floodRegion(seed, wl = wall, gap = GAP) {
-      const seen = new Uint8Array(N);
-      const stack = [seed]; seen[seed] = 1;
-      const region = [];
-      while (stack.length) {
-        const i = stack.pop(); region.push(i);
-        const x = i % W;
-        const nb = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W];
-        for (const n of nb) if (n >= 0 && n < N && !seen[n] && !wl[n]) { seen[n] = 1; stack.push(n); }
-      }
-      // Grow back into the thickened band right up to the real line (and its soft edge),
-      // a few pixels only, so no white halo is left and paint never flows through a gap.
-      let edge = region;
-      for (let pass = 0; pass < gap + 2; pass++) {
-        const next = [];
-        for (const i of edge) {
-          const x = i % W;
-          for (const n of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) {
-            if (n >= 0 && n < N && !seen[n] && lum[n] >= (pass < gap + 1 ? LINE : 70)) { seen[n] = 1; next.push(n); }
-          }
-        }
-        for (const n of next) region.push(n);
-        edge = next;
-      }
-      return region;
     }
 
     function paintAt(clientX, clientY) {
       const r = canvas.getBoundingClientRect();
       const x = Math.floor((clientX - r.left) * W / r.width), y = Math.floor((clientY - r.top) * H / r.height);
       if (x < 0 || y < 0 || x >= W || y >= H) return;
-      const click = y * W + x;
-      let region = wall[click] ? smallSpace(click) : null;
-      let seed = click;
-      if (!region) { seed = seedAt(x, y); if (seed < 0) return; }
+      const m = spaces();
+      const seed = seedAt(x, y, m);
+      if (seed < 0) return;
       const rgb = hexToRgb(color);
       const f0 = seed * 3;
       if (fill[f0] === rgb[0] && fill[f0 + 1] === rgb[1] && fill[f0 + 2] === rgb[2]) return;
-      if (!region) region = floodRegion(seed);
-      if (region.length > N * 0.97) return;
-      const idx = Int32Array.from(region);
+      const idx = m.pixels(m.map[seed]);
+      if (idx.length > N * 0.97) return;
       const prev = new Uint8ClampedArray(idx.length * 3);
       for (let k = 0; k < idx.length; k++) {
         const f = idx[k] * 3; prev[k * 3] = fill[f]; prev[k * 3 + 1] = fill[f + 1]; prev[k * 3 + 2] = fill[f + 2];
@@ -566,14 +627,12 @@
       if (x < 0 || y < 0 || x >= W || y >= H) return;
       let allowed = null;
       if (inside) {
-        const click = y * W + x;
-        if (!brushWall) brushWall = thicken(BRUSH_GAP);
-        let region = brushWall[click] ? smallSpace(click) : null;
-        if (!region) { const seed = seedAt(x, y, brushWall); if (seed < 0) return; region = floodRegion(seed, brushWall, BRUSH_GAP); }
+        if (!brushSpaces) brushSpaces = spaceMap(BRUSH_GAP);
+        const seed = seedAt(x, y, brushSpaces); if (seed < 0) return;
         allowed = new Uint8Array(N);
-        for (const i of region) allowed[i] = 1;
+        for (const i of brushSpaces.pixels(brushSpaces.map[seed])) allowed[i] = 1;
       }
-      stroke = { allowed, touched: new Uint8Array(N), idx: [], prev: [], last: p,
+      stroke = { allowed, touched: new Uint8Array(N), idx: [], prev: [], last: p, began: performance.now(),
         rgb: mode === 'eraser' ? [255, 255, 255] : hexToRgb(color) };
       changed = true;
       stamp(p.x, p.y);
@@ -634,6 +693,14 @@
       }
       stroke = null;
     }
+    // a second finger means "zoom": what the first one has only just painted is taken back
+    function cancelStroke() {
+      if (!stroke) return;
+      if (performance.now() - stroke.began > 350) { endStroke(); return; }
+      stroke.idx.forEach((i, k) => { for (let c = 0; c < 3; c++) fill[i * 3 + c] = stroke.prev[k * 3 + c]; });
+      const idx = stroke.idx; stroke = null; dirty = null;
+      render(idx);
+    }
 
     // UI: tools on the left (a narrow icon rail on phones), the picture on the right.
     const { panel, area } = host;
@@ -641,7 +708,7 @@
     const railQuery = window.matchMedia('(max-width: 767px), (max-height: 500px)');
     const tip = document.createElement('p'); tip.className = 'studio-tip'; tip.setAttribute('role', 'status');
     const TIPS = {
-      fill: 'Pick a color, then tap any space in the picture to fill it.',
+      fill: 'Pick a color, then tap any space in the picture to fill it. Zoom in for the small ones.',
       brush: 'Pick a color and paint with your finger or mouse.',
       eraser: 'Rub over any color to wipe it away.',
     };
@@ -782,7 +849,7 @@
       Object.entries(modeBtns).forEach(([k, b]) => b.setAttribute('aria-pressed', String(k === m)));
       opts.hidden = sizeBtn.hidden = m === 'fill';
       tip.textContent = TIPS[m];
-      canvas.style.touchAction = m === 'fill' ? 'manipulation' : 'none';
+      if (m !== 'fill' && !brushSpaces) setTimeout(() => { if (stillWanted() && !brushSpaces) brushSpaces = spaceMap(BRUSH_GAP); }, 30); // ready before the first stroke
       canvas.style.cursor = m === 'fill' ? 'crosshair' : 'none';
       ring.hidden = m === 'fill';
       ring.classList.toggle('eraser', m === 'eraser');
@@ -870,24 +937,97 @@
     canvas.addEventListener('pointermove', hover);
     canvas.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') hideRing(); });
 
-    let activeId = null;
+    /* ----- zoom: the canvas is scaled inside its frame; taps map back through its on-screen box ----- */
+    const MAX_ZOOM = 6;
+    const view = { k: 1, x: 0, y: 0 };
+    const zoomBar = document.createElement('div'); zoomBar.className = 's-zoom'; zoomBar.setAttribute('role', 'group'); zoomBar.setAttribute('aria-label', 'Zoom');
+    const zoomOutBtn = sbtn('−', 'Zoom out', 'zout', () => zoomBy(1 / 1.5), false);
+    const zoomFitBtn = sbtn('⤢', 'See the whole picture', 'zfit', () => { view.k = 1; applyView(); }, false);
+    const zoomInBtn = sbtn('+', 'Zoom in', 'zin', () => zoomBy(1.5), false);
+    zoomBar.append(zoomOutBtn, zoomFitBtn, zoomInBtn);
+    function applyView() {
+      const w = wrap.clientWidth, h = wrap.clientHeight;
+      view.x = Math.min(0, Math.max(w - w * view.k, view.x));   // the picture always covers its frame
+      view.y = Math.min(0, Math.max(h - h * view.k, view.y));
+      canvas.style.transform = view.k === 1 ? '' : `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
+      zoomOutBtn.disabled = view.k <= 1; zoomInBtn.disabled = view.k >= MAX_ZOOM;
+      zoomBar.classList.toggle('zoomed', view.k > 1);
+      sizeRing();
+    }
+    // zooms so that the point of the picture under (cx, cy) stays there
+    function zoomAt(k, cx, cy) {
+      const r = wrap.getBoundingClientRect(), px = cx - r.left, py = cy - r.top;
+      k = Math.min(MAX_ZOOM, Math.max(1, k));
+      view.x = px - (px - view.x) * k / view.k; view.y = py - (py - view.y) * k / view.k; view.k = k;
+      applyView();
+    }
+    function zoomBy(f) { const r = wrap.getBoundingClientRect(); zoomAt(view.k * f, r.left + r.width / 2, r.top + r.height / 2); }
+    // ctrl + wheel is also what a trackpad pinch sends; a plain wheel moves around a zoomed picture
+    wrap.addEventListener('wheel', (e) => {
+      if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoomAt(view.k * Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) * 0.01), e.clientX, e.clientY); }
+      else if (view.k > 1) { e.preventDefault(); view.x -= e.deltaX; view.y -= e.deltaY; applyView(); }
+    }, { passive: false });
+
+    /* ----- fingers and mouse ----- */
+    const pointers = new Map();   // every finger on the picture
+    let activeId = null;          // the one painting with the brush
+    let tap = null;               // the one that may fill, or drag a zoomed picture
+    let pinch = null;
+    const pair = () => {
+      const [a, b] = [...pointers.values()];
+      return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    };
     canvas.addEventListener('pointerdown', (e) => {
-      if (mode === 'fill') { e.preventDefault(); paintAt(e.clientX, e.clientY); return; }
-      if (activeId !== null) { endStroke(); activeId = null; hideRing(); return; } // a second finger stops painting
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault();
-      activeId = e.pointerId;
+      if (e.isPrimary) pointers.clear(); // a new touch: forget any finger whose "up" never arrived
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      if (pointers.size === 2) {
+        tap = null;
+        if (activeId !== null) { cancelStroke(); activeId = null; hideRing(); }
+        const p = pair(), r = wrap.getBoundingClientRect();
+        pinch = { d: p.d, k: view.k, px: (p.x - r.left - view.x) / view.k, py: (p.y - r.top - view.y) / view.k };
+        return;
+      }
+      if (pointers.size > 2) return;
+      // Fill happens when the finger lifts, so that a pinch or a drag does not paint.
+      if (mode === 'fill') { tap = { id: e.pointerId, x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; return; }
+      activeId = e.pointerId;
       startStroke(toCanvas(e));
       showRing(e);
       if (stroke && inside) flashRing();
     });
     canvas.addEventListener('pointermove', (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch) {
+        if (pointers.size < 2) return;
+        const p = pair(), r = wrap.getBoundingClientRect();
+        view.k = Math.min(MAX_ZOOM, Math.max(1, pinch.k * p.d / pinch.d));
+        view.x = p.x - r.left - pinch.px * view.k; view.y = p.y - r.top - pinch.py * view.k;
+        applyView();
+        return;
+      }
+      if (tap && e.pointerId === tap.id) {
+        const dx = e.clientX - tap.x, dy = e.clientY - tap.y;
+        if (view.k > 1 && (tap.moved || Math.hypot(dx, dy) > 8)) { tap.moved = true; view.x = tap.vx + dx; view.y = tap.vy + dy; applyView(); }
+        return;
+      }
       if (e.pointerId !== activeId || !stroke) return;
       if (e.pointerType === 'touch') moveRing(e);
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       for (const ev of (evs.length ? evs : [e])) moveStroke(toCanvas(ev));
     });
-    const stop = (e) => { if (e.pointerId === activeId) { endStroke(); activeId = null; if (e.pointerType === 'touch') hideRing(); } };
+    const stop = (e) => {
+      if (!pointers.delete(e.pointerId)) return;
+      if (pointers.size < 2) pinch = null;
+      if (tap && e.pointerId === tap.id) {
+        if (e.type === 'pointerup' && !tap.moved) paintAt(tap.x, tap.y);
+        tap = null;
+      }
+      if (e.pointerId === activeId) { endStroke(); activeId = null; if (e.pointerType === 'touch') hideRing(); }
+    };
     canvas.addEventListener('pointerup', stop);
     canvas.addEventListener('pointercancel', stop);
     canvas.addEventListener('lostpointercapture', stop);
@@ -901,6 +1041,8 @@
     bigQuery.addEventListener('change', placePalette);
     host.cleanups.push(() => bigQuery.removeEventListener('change', placePalette));
     area.appendChild(wrap);
+    area.appendChild(zoomBar);
+    requestAnimationFrame(() => setTimeout(() => { if (stillWanted()) spaces(); }, 30)); // after the first paint
     if (exampleCard) area.appendChild(exampleCard);
 
     // Show the whole picture: size the canvas element (not its pixels) to fit the area.
@@ -912,6 +1054,8 @@
       const k = Math.min(w / W, h / H);
       canvas.style.width = Math.floor(W * k) + 'px';
       canvas.style.height = Math.floor(H * k) + 'px';
+      view.k = 1;          // a new size starts with the whole picture
+      applyView();
     }
     fit();
     if (window.ResizeObserver) { const ro = new ResizeObserver(fit); ro.observe(area); host.cleanups.push(() => ro.disconnect()); }
