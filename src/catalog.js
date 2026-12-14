@@ -4,8 +4,9 @@
 export const SITE = {
   name: 'Rangoo',
   domain: 'colorwithrangoo.com',
-  tagline: 'Free coloring pages that teach kids about the world',
-  blurb: 'Every page comes with a fact sheet. Download both as one PDF, print them, or color right here on screen. Made for children aged 4 to 8.',
+  email: 'hello@colorwithrangoo.com',
+  tagline: 'Free coloring pages with real facts about the world',
+  blurb: 'Every page comes with a fact sheet. Download both as one PDF, print them, or color right here on screen.',
   footer: '© Rangoo. Free for personal and classroom use, not for resale.',
 };
 
@@ -33,14 +34,37 @@ export const THEME_EMOJI = {
   hanukkah: '🕎', holi: '🎨', eid: '🌙', 'new-year': '🎉', valentine: '💝',
 };
 
-// One age per page, in the order filters show them. The keys match the Studio's.
-export const AGES = [
-  { key: '2-4', label: 'Ages 2–4' },
-  { key: '4-6', label: 'Ages 4–6' },
-  { key: '6-8', label: 'Ages 6–8' },
-  { key: '8-12', label: 'Ages 8–12' },
-  { key: 'adults', label: 'Adults' },
-];
+/* ---------- the fact section of a colouring page ---------- */
+// The three picture cards for each subject type: [fact field, icon, heading].
+// A card whose field is empty is left out. Pages without a type get the animal cards.
+export const FACT_CARDS = {
+  animal: [['home', '🏠', 'Home'], ['food', '🍎', 'Food'], ['size', '📏', 'Size']],
+  object: [['madeOf', '🧱', 'Made of'], ['whereSeen', '📍', 'Where you see it'], ['size', '📏', 'Size']],
+  food: [['madeFrom', '🥣', 'Made from'], ['whenEaten', '📅', 'When we eat it'], ['taste', '😋', 'Taste']],
+  character: [['home', '🏠', 'Home'], ['favourite', '❤️', 'Favourite thing'], ['skill', '⭐', 'Superpower']],
+  vehicle: [['goes', '🛣️', 'Where it goes'], ['carries', '📦', 'What it carries'], ['size', '📏', 'Size']],
+  place_or_scene: [['whereIs', '🗺️', 'Where it is'], ['findThere', '🔎', 'What you find there'], ['bestTime', '📅', 'Best time to visit']],
+  plant: [['grows', '🌱', 'Where it grows'], ['needs', '💧', 'What it needs'], ['size', '📏', 'Size']],
+};
+// Facts with no card of their own are listed for grown-ups under these headings.
+export const EXTRA_FACTS = { skill: 'Special skill', usedFor: 'What it’s for', howMade: 'How it’s made', moves: 'How it moves' };
+
+// The face beside the speech bubble: the first of these words in the subject or name, else one for the type.
+export const SUBJECT_EMOJI = {
+  gingerbread: '🍪', santa: '🎅', snowman: '⛄', reindeer: '🦌', deer: '🦌', elk: '🦌', moose: '🫎', badger: '🦡', bear: '🐻', bison: '🦬',
+  chipmunk: '🐿️', squirrel: '🐿️', rabbit: '🐰', wolf: '🐺', fox: '🦊', kitten: '🐱', cat: '🐱', dog: '🐶', owl: '🦉', penguin: '🐧',
+  kangaroo: '🦘', koala: '🐨', panda: '🐼', tiger: '🐯', frog: '🐸', snake: '🐍', hedgehog: '🦔', raccoon: '🦝', beaver: '🦫', whale: '🐋',
+  'candy cane': '🍬', bell: '🔔', tree: '🎄', star: '⭐',
+};
+export const TYPE_EMOJI = { animal: '🐾', character: '✨', object: '🎁', food: '🍪', vehicle: '🚗', place_or_scene: '🗺️', plant: '🌱' };
+
+// The soft background of a colouring page: [light mode, dark mode]. The page's theme is looked up
+// first, then its category, then its habitat; a page with none of these keeps the site background.
+export const TINTS = {
+  christmas: ['#fdecea', '#2a1b1a'], halloween: ['#fdeedd', '#2a2015'], diwali: ['#fff1d6', '#2a2313'], easter: ['#f3ecfb', '#221d2b'],
+  forest: ['#eaf5e4', '#17241a'], polar: ['#e8f3fd', '#162330'], ocean: ['#e2f4f5', '#12262a'], desert: ['#fbf0da', '#2a2417'],
+  mountains: ['#edeff5', '#1d2029'], 'rivers-and-lakes': ['#e4f2fa', '#14252c'], grasslands: ['#f6f4d8', '#252514'], rainforest: ['#e1f5ea', '#12261c'],
+};
 
 // Labels for the fact fields saved by the Studio, in the order they are shown.
 // The colour guide and the checklist have their own sections.

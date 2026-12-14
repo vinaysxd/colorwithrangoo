@@ -150,7 +150,17 @@
       const doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4', compress: true });
       doc.setProperties({ title: page.name + ' coloring page and facts', creator: 'Rangoo', subject: 'Coloring page' });
       const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
-      const footer = () => { doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(0); doc.text(footText(), W / 2, H - 20, { align: 'center' }); };
+      // the site address, then the email in smaller type, centered as one line
+      const footer = () => {
+        const main = footText(), ask = '  ·  Questions? ' + page.email;
+        const style = (weight, size) => { doc.setFont('helvetica', weight); doc.setFontSize(size); };
+        style('bold', 9); const a = doc.getTextWidth(main);
+        style('normal', 7); const b = doc.getTextWidth(ask);
+        const x = (W - a - b) / 2;
+        doc.setTextColor(0);
+        style('bold', 9); doc.text(main, x, H - 20);
+        style('normal', 7); doc.text(ask, x + a, H - 20);
+      };
       // page 1: fact sheet, rendered sharp (about 300 dpi)
       const cv = await window.html2canvas(fact, { scale: 3.125, backgroundColor: '#fff', width: PAGE_W, height: PAGE_H });
       doc.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, W, H);
@@ -177,6 +187,12 @@
 
   // Characters a file name cannot hold are dropped.
   const fileName = (end) => page.name.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() + end;
+
+  // "For grown-ups" starts open beside the picture and closed under it. Its button makes the same PDF.
+  const grown = document.getElementById('grown');
+  if (grown && window.matchMedia('(min-width: 821px)').matches) grown.open = true;
+  const dlGrown = document.getElementById('dl-grown');
+  if (dlGrown) { dlGrown.hidden = false; dlGrown.addEventListener('click', () => document.getElementById('dl').click()); }
 
   const dl = document.getElementById('dl');
   if (dl) dl.addEventListener('click', async () => {
@@ -246,79 +262,29 @@
   });
 
   /* ---------- on-screen coloring ---------- */
-  // Base colors, each with five shades from light to dark. The middle one is picked first.
-  const BASES = [
-    ['Red', ['#ffcdd2', '#ef9a9a', '#e53935', '#c62828', '#8e1b1b']],
-    ['Orange', ['#ffe0b2', '#ffb74d', '#fb8c00', '#ef6c00', '#bf4b00']],
-    ['Yellow', ['#fff3c4', '#fff176', '#fdd835', '#fbc02d', '#e0a100']],
-    ['Lime', ['#f0f4c3', '#dce775', '#c0ca33', '#9e9d24', '#6d6b10']],
-    ['Green', ['#c8e6c9', '#81c784', '#43a047', '#2e7d32', '#1b5e20']],
-    ['Teal', ['#b2dfdb', '#4db6ac', '#00897b', '#00695c', '#004d40']],
-    ['Sky blue', ['#e1f5fe', '#b3e5fc', '#4fc3f7', '#29b6f6', '#0288d1']],
-    ['Blue', ['#bbdefb', '#64b5f6', '#1e88e5', '#1565c0', '#0d3c78']],
-    ['Purple', ['#e1bee7', '#ba68c8', '#8e24aa', '#6a1b9a', '#4a126b']],
-    ['Pink', ['#fce4ec', '#f8bbd0', '#f48fb1', '#ec407a', '#c2185b']],
-    ['Brown', ['#e8d0b0', '#c8a27a', '#8d5a3b', '#6d4c41', '#4e342e']],
-    ['Grey', ['#ffffff', '#cfd8dc', '#9e9e9e', '#546e7a', '#263238']],
+  /* The palette, the same on every page. Every color is here: each main color with its five
+     shades from light to dark. A main color picks the shade at `main` (the middle one). */
+  const GREYS = [['White', '#ffffff'], ['Light grey', '#cfd8dc'], ['Grey', '#9e9e9e'], ['Dark grey', '#546e7a'], ['Black', '#263238']];
+  const shaded = (name, hexes) => ({ name, main: 2,
+    shades: hexes.map((hex, i) => [['Very light ', 'Light ', '', 'Dark ', 'Very dark '][i] + (i === 2 ? name : name.toLowerCase()), hex]) });
+  const PALETTE = [
+    shaded('Red', ['#ffcdd2', '#ef9a9a', '#e53935', '#c62828', '#8e1b1b']),
+    shaded('Orange', ['#ffe0b2', '#ffb74d', '#fb8c00', '#ef6c00', '#bf4b00']),
+    shaded('Yellow', ['#fff3c4', '#fff176', '#fdd835', '#fbc02d', '#e0a100']),
+    shaded('Light green', ['#f1f8e9', '#c5e1a5', '#8bc34a', '#7cb342', '#558b2f']),
+    shaded('Dark green', ['#81c784', '#43a047', '#2e7d32', '#1b5e20', '#0d3b12']),
+    shaded('Sky blue', ['#e1f5fe', '#b3e5fc', '#4fc3f7', '#29b6f6', '#0288d1']),
+    shaded('Blue', ['#bbdefb', '#64b5f6', '#1e88e5', '#1565c0', '#0d3c78']),
+    shaded('Purple', ['#e1bee7', '#ba68c8', '#8e24aa', '#6a1b9a', '#4a126b']),
+    shaded('Pink', ['#fce4ec', '#f8bbd0', '#f48fb1', '#ec407a', '#c2185b']),
+    shaded('Brown', ['#e8d0b0', '#c8a27a', '#8d5a3b', '#6d4c41', '#4e342e']),
+    { name: 'Grey', shades: GREYS, main: 2 },   // grey, black and white all open the greys
+    { name: 'Black', shades: GREYS, main: 4 },
+    { name: 'White', shades: GREYS, main: 0 },  // paints white, so it also wipes color away
   ];
-  const GREY_NAMES = ['White', 'Light grey', 'Grey', 'Dark grey', 'Black'];
-  const shadeName = (base, i) => (base === 'Grey' ? GREY_NAMES[i]
-    : ['Very light ', 'Light ', '', 'Dark ', 'Very dark '][i] + (i === 2 ? base : base.toLowerCase()));
-  // Ages 2–4: ten big colors and nothing else.
-  const SIMPLE = [
-    ['Red', '#e53935'], ['Orange', '#fb8c00'], ['Yellow', '#fdd835'], ['Green', '#43a047'], ['Blue', '#1e88e5'],
-    ['Purple', '#8e24aa'], ['Pink', '#f48fb1'], ['Brown', '#8d5a3b'], ['Black', '#263238'], ['White', '#ffffff'],
-  ];
+  // Earlier versions remembered the colors used last. Nothing reads that now, so clear it.
+  try { localStorage.removeItem('rangoo.recent'); } catch (_) { /* storage is blocked, so nothing was saved */ }
 
-  /* The Color guide names colors in words ("Golden-brown", "Black or cream"); these turn them into paint. */
-  const NAMED = {
-    'bright red': '#e53935', 'dark brown': '#4e342e', 'warm brown': '#9c5a2e', 'golden-brown': '#b7791f',
-    'grey-brown': '#8d7b6f', 'brown-grey': '#8d7b6f', 'cream': '#fff3d6', 'soft cream': '#fff3d6',
-    'creamy white': '#fff8e7', 'cream-white': '#fff8e7', 'pearly white': '#f7f4ee', 'golden sandy yellow': '#e6bd5c',
-    'golden-yellow': '#f5c018', 'soft orange': '#ffb74d', 'shiny metallic gold': '#d4af37', 'golden tan': '#c99a55',
-    'light tan': '#e3c9a0', 'deep green': '#1b5e20', 'slate grey': '#607080', 'jet black': '#111111',
-    'dark-black': '#111111', 'shiny black': '#1c1c1c', 'pinkish': '#f8a5bd',
-  };
-  const EXTRA_HUES = { black: '#263238', white: '#ffffff', tan: '#d2b48c', gold: '#e6b422', golden: '#e6b422', cream: '#fff3d6', silver: '#c7ccd1', beige: '#e8dcc0', turquoise: '#26c6da', violet: '#7e57c2' };
-  function hexFor(name) {
-    const key = name.toLowerCase().replace(/gray/g, 'grey').trim();
-    if (NAMED[key]) return NAMED[key];
-    const words = (key.match(/[a-z]+/g) || []).map((w) => w.replace(/ish$/, ''));
-    const shade = words.some((w) => /^(light|pale|soft|pastel|creamy|pearly)$/.test(w)) ? 1
-      : words.some((w) => /^(dark|deep)$/.test(w)) ? 3 : 2;
-    if (/\bsky[ -]blue\b/.test(key)) return BASES.find((b) => b[0] === 'Sky blue')[1][shade];
-    for (let i = words.length - 1; i >= 0; i--) { // the last color word wins: "sandy brown" is brown
-      const base = BASES.find((b) => b[0].toLowerCase() === words[i]);
-      if (base) return base[1][shade];
-      if (Object.hasOwn(EXTRA_HUES, words[i])) return EXTRA_HUES[words[i]];
-    }
-    return ''; // no color word in it, so no swatch
-  }
-  // "Black and white" is two swatches.
-  function pictureColors(guide) {
-    const out = [];
-    (guide || []).forEach((g) => {
-      g.name.split(/\s+(?:and|or)\s+/i).forEach((part) => {
-        const hex = hexFor(part);
-        if (!hex || out.some((c) => c.hex === hex)) return;
-        out.push({ hex, name: part.charAt(0).toUpperCase() + part.slice(1) + (g.parts ? ': ' + g.parts : '') });
-      });
-    });
-    return out;
-  }
-
-  /* The last six colors painted with, kept on this device. Storage can be blocked or full. */
-  const RECENT_KEY = 'rangoo.recent';
-  let recent = [];
-  function loadRecent() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(RECENT_KEY));
-      if (Array.isArray(saved)) recent = saved.filter((c) => c && /^#[0-9a-f]{6}$/i.test(c.hex) && typeof c.name === 'string').slice(0, 6);
-    } catch (_) { /* keep what this visit has */ }
-  }
-  function saveRecent() {
-    try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)); } catch (_) { /* remembered until the page closes */ }
-  }
   const paintBtn = document.getElementById('paint');
   const LEAVE_MSG = 'Leave without saving your picture?';
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -463,8 +429,7 @@
     const fill = new Uint8ClampedArray(N * 3).fill(255);
     const out = ctx.createImageData(W, H);
     const undo = [];
-    let color = '#e53935', colorName = 'Red';
-    let noteUsed = () => {}; // fills the "Recently used" row, where there is one
+    let color = PALETTE[0].shades[PALETTE[0].main][1];
     let changed = false; // painted since the last save
     hasUnsavedPainting = () => changed && fill.some((c) => c !== 255);
 
@@ -558,7 +523,6 @@
       if (undo.length > 30) undo.shift();
       render(idx);
       undoBtn.disabled = false;
-      noteUsed(color, colorName);
     }
 
     /* ----- brush ----- */
@@ -586,8 +550,7 @@
         for (const i of region) allowed[i] = 1;
       }
       stroke = { allowed, touched: new Uint8Array(N), idx: [], prev: [], last: p,
-        rgb: mode === 'eraser' ? [255, 255, 255] : hexToRgb(color),
-        used: mode === 'eraser' ? null : [color, colorName] };
+        rgb: mode === 'eraser' ? [255, 255, 255] : hexToRgb(color) };
       changed = true;
       stamp(p.x, p.y);
       flush();
@@ -644,7 +607,6 @@
         undo.push({ idx: Int32Array.from(stroke.idx), prev: Uint8ClampedArray.from(stroke.prev) });
         if (undo.length > 30) undo.shift();
         undoBtn.disabled = false;
-        if (stroke.used) noteUsed(...stroke.used);
       }
       stroke = null;
     }
@@ -704,102 +666,60 @@
       if (e.target === canvas) { e.stopPropagation(); e.preventDefault(); }
     }, true);
 
-    // The palette: always on screen, never over the picture. It depends on the page's age.
-    const simple = page.age === '2-4';
-    const canMix = ['6-8', '8-12', 'adults'].includes(page.age); // own-color picker for ages 6+
-    const pal = document.createElement('div'); pal.className = 's-pal' + (simple ? ' simple' : '');
+    // The palette: always on screen, never over the picture.
+    const pal = document.createElement('div'); pal.className = 's-pal';
     pal.setAttribute('role', 'group'); pal.setAttribute('aria-label', 'Colors');
-    let custom = null, customInput = null;
+    const mains = document.createElement('div'); mains.className = 's-row s-main';
+    mains.setAttribute('role', 'group'); mains.setAttribute('aria-label', 'Main colors');
+    const shades = document.createElement('div'); shades.className = 's-row s-shades';
+    shades.setAttribute('role', 'group');
+    const custom = document.createElement('label'); custom.className = 'sw custom'; custom.title = 'Pick your own color';
+    const customInput = document.createElement('input'); customInput.type = 'color'; customInput.value = color;
+    customInput.setAttribute('aria-label', 'Pick your own color');
+    custom.appendChild(customInput);
+    let mixed = false; // the person has chosen a color of their own
 
-    function markColor() {
-      pal.querySelectorAll('.sw[data-hex]').forEach((s) => s.setAttribute('aria-pressed', String(s.dataset.hex === color)));
+    function markColor(own) {
+      pal.querySelectorAll('.sw[data-hex]').forEach((s) => s.setAttribute('aria-pressed', String(!own && s.dataset.hex === color)));
+      custom.classList.toggle('on', !!own);
     }
-    function pick(name, hex) {
-      color = hex; colorName = name;
-      if (custom) custom.classList.remove('on');
-      markColor();
+    function pick(hex, own) {
+      color = hex;
+      markColor(own);
       closePops();
       if (mode === 'eraser') setMode('brush');
     }
-    function swatch(name, hex) {
+    function swatch(name, hex, onTap) {
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'sw'; b.style.background = hex; b.title = name; b.dataset.hex = hex;
       b.setAttribute('aria-label', name); b.setAttribute('aria-pressed', String(hex === color));
-      b.addEventListener('click', () => pick(name, hex));
+      b.addEventListener('click', onTap);
       return b;
     }
-    function row(cls, label) {
-      const r = document.createElement('div'); r.className = 's-row ' + cls;
-      r.setAttribute('role', 'group'); r.setAttribute('aria-label', label);
-      return r;
+    const mainBtns = PALETTE.map((c) => {
+      const [name, hex] = c.shades[c.main];
+      const b = swatch(name, hex, () => { openShades(c); pick(hex); });
+      mains.appendChild(b);
+      return b;
+    });
+    // The shade row of one main color; a dot marks whose it is.
+    function openShades(c) {
+      shades.setAttribute('aria-label', 'Shades of ' + (c.shades === GREYS ? 'grey' : c.name.toLowerCase()));
+      shades.replaceChildren(...c.shades.map(([name, hex]) => swatch(name, hex, () => pick(hex))));
+      mainBtns.forEach((b, i) => b.classList.toggle('open', PALETTE[i] === c));
     }
-    function section(title, r) {
-      const s = document.createElement('div'); s.className = 's-sec';
-      const h = document.createElement('h3'); h.textContent = title;
-      s.append(h, r);
-      return s;
+    function mix() {
+      mixed = true;
+      custom.classList.add('mixed'); custom.style.setProperty('--own', customInput.value);
+      pick(customInput.value.toLowerCase(), true);
     }
-
-    if (simple) {
-      const all = row('s-simple', 'Colors');
-      SIMPLE.forEach(([name, hex]) => all.appendChild(swatch(name, hex)));
-      pal.appendChild(all);
-    } else {
-      const mine = document.createElement('div'); mine.className = 's-mine';
-      const forPicture = pictureColors(page.colours);
-      if (forPicture.length) {
-        const r = row('s-picture', 'Colours for this picture');
-        forPicture.forEach((c) => r.appendChild(swatch(c.name, c.hex)));
-        mine.appendChild(section('Colours for this picture', r));
-      }
-      const recentRow = row('s-recent', 'Recently used');
-      const recentSec = section('Recently used', recentRow);
-      const showRecent = () => {
-        recentRow.replaceChildren(...recent.map((c) => swatch(c.name, c.hex)));
-        recentSec.hidden = !recent.length;
-        mine.hidden = !recent.length && !forPicture.length;
-      };
-      noteUsed = (hex, name) => {
-        if (recent[0] && recent[0].hex === hex) return;
-        recent = [{ hex, name }, ...recent.filter((c) => c.hex !== hex)].slice(0, 6);
-        saveRecent();
-        showRecent();
-      };
-      loadRecent(); showRecent();
-      mine.appendChild(recentSec);
-
-      const bases = row('s-base', 'Base colors');
-      const shades = row('s-shades', 'Shades');
-      const openBase = (i) => {
-        const [name, hexes] = BASES[i];
-        shades.setAttribute('aria-label', 'Shades of ' + name.toLowerCase());
-        shades.replaceChildren(...hexes.map((hex, k) => swatch(shadeName(name, k), hex)));
-        [...bases.querySelectorAll('.base')].forEach((b, k) => b.setAttribute('aria-pressed', String(k === i)));
-      };
-      BASES.forEach(([name, hexes], i) => {
-        const b = document.createElement('button');
-        const label = name === 'Grey' ? 'Grey, black and white' : name;
-        b.type = 'button'; b.className = 'sw base'; b.title = label;
-        b.setAttribute('aria-label', label + ' shades');
-        b.style.background = name === 'Grey' ? 'linear-gradient(135deg, #fff 33%, #9e9e9e 33% 66%, #263238 66%)' : hexes[2];
-        b.addEventListener('click', () => { openBase(i); pick(shadeName(name, 2), hexes[2]); });
-        bases.appendChild(b);
-      });
-      if (canMix) {
-        custom = document.createElement('label'); custom.className = 'sw custom'; custom.title = 'Pick your own color';
-        customInput = document.createElement('input'); customInput.type = 'color'; customInput.value = color;
-        customInput.setAttribute('aria-label', 'Pick your own color');
-        const mix = () => { pick('My color', customInput.value.toLowerCase()); custom.classList.add('on'); };
-        customInput.addEventListener('input', mix);
-        customInput.addEventListener('change', mix);
-        custom.appendChild(customInput);
-        bases.appendChild(custom);
-      }
-      openBase(0);
-      const picks = document.createElement('div'); picks.className = 's-picks'; // the shades stay beside or below these
-      picks.append(mine, bases);
-      pal.append(picks, shades);
-    }
+    customInput.addEventListener('input', mix);
+    customInput.addEventListener('change', mix);
+    // Tapping the button again goes back to your own color, even if the picker is closed unchanged.
+    customInput.addEventListener('click', () => { if (mixed) mix(); });
+    mains.appendChild(custom);
+    openShades(PALETTE[0]);
+    pal.append(mains, shades);
 
     const modes = document.createElement('div'); modes.className = 's-tgrp'; modes.setAttribute('role', 'group'); modes.setAttribute('aria-label', 'Tool');
     const modeBtns = {};

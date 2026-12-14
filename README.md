@@ -32,7 +32,7 @@ Only pages you publish in the Studio appear on the site.
 
 ## Files
 - `src/worker.js`: routes, page HTML, sitemap, image proxy.
-- `src/catalog.js`: site name and domain, habitat looks, age labels, fact labels.
+- `src/catalog.js`: site name and domain, habitat looks, fact labels.
 - `src/sheet-data.js`: the Studio's colour guide and checklist rules.
 - `public/assets/app.js`: PDF maker (same layout as the Studio's `pdf.js`) and on-screen coloring.
 - `public/assets/style.css`, `public/fonts`, `public/vendor`.
