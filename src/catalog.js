@@ -51,12 +51,12 @@ export const EXTRA_FACTS = { skill: 'Special skill', usedFor: 'What it’s for',
 
 // The face beside the speech bubble: the first of these words in the subject or name, else one for the type.
 export const SUBJECT_EMOJI = {
-  gingerbread: '🍪', santa: '🎅', snowman: '⛄', reindeer: '🦌', deer: '🦌', elk: '🦌', moose: '🫎', badger: '🦡', bear: '🐻', bison: '🦬',
+  gingerbread: '🍪', mango: '🥭', santa: '🎅', snowman: '⛄', reindeer: '🦌', deer: '🦌', elk: '🦌', moose: '🫎', badger: '🦡', bear: '🐻', bison: '🦬',
   chipmunk: '🐿️', squirrel: '🐿️', rabbit: '🐰', wolf: '🐺', fox: '🦊', kitten: '🐱', cat: '🐱', dog: '🐶', owl: '🦉', penguin: '🐧',
   kangaroo: '🦘', koala: '🐨', panda: '🐼', tiger: '🐯', frog: '🐸', snake: '🐍', hedgehog: '🦔', raccoon: '🦝', beaver: '🦫', whale: '🐋',
   'candy cane': '🍬', bell: '🔔', tree: '🎄', star: '⭐',
 };
-export const TYPE_EMOJI = { animal: '🐾', character: '✨', object: '🎁', food: '🍪', vehicle: '🚗', place_or_scene: '🗺️', plant: '🌱' };
+export const TYPE_EMOJI = { animal: '🐾', character: '✨', object: '🎁', food: '🍽️', vehicle: '🚗', place_or_scene: '🗺️', plant: '🌱' };
 
 // The soft background of a colouring page: [light mode, dark mode]. The page's theme is looked up
 // first, then its category, then its habitat; a page with none of these keeps the site background.
