@@ -49,148 +49,134 @@
     return { svg, vb, ratio: vb[3] / vb[2] };
   }
 
-  function bufToBase64(buf) {
-    const bytes = new Uint8Array(buf);
-    let bin = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(bin);
+  /* ---------- the printable PDF, laid out like the Studio's (public/pdf.js there) ---------- */
+  // A4: fact sheet + coloring page. The sheet is 794x1123 px, which is A4 at 96 dpi.
+  const PAGE_W = 794, PAGE_H = 1123;
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function footText() {
+    if (page.num) return 'Page #' + page.num + ' · ' + page.site + '/' + page.num;
+    const subject = page.subject.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
+    return [subject, page.category, page.site].filter(Boolean).join(' · ');
   }
 
-  /* ---------- PDF maker (fixed layout, fonts embedded) ---------- */
-  const FONT_FILES = [
-    ['/fonts/Poppins-Regular.ttf', 'Poppins', 'normal'],
-    ['/fonts/Poppins-SemiBold.ttf', 'Poppins', 'bold'],
-    ['/fonts/ArchivoBlack-Regular.ttf', 'ArchivoBlack', 'normal'],
-  ];
-  let fontsPromise = null;
-  function getFonts() {
-    if (!fontsPromise) {
-      fontsPromise = Promise.all(FONT_FILES.map(([url]) => fetch(url).then((r) => {
-        if (!r.ok) throw new Error('Could not load fonts');
-        return r.arrayBuffer();
-      }).then(bufToBase64)));
-      fontsPromise.catch(() => { fontsPromise = null; });
-    }
-    return fontsPromise;
+  function factHTML() {
+    const f = page.facts, name = page.name;
+    const rows = [['Home', 'home'], ['Food', 'food'], ['Size', 'size'], ['Skill', 'skill'], ['Wow!', 'wow']].filter(([, k]) => f[k])
+      .map(([l, k]) => '<div class="fr"><span class="lb">' + l + '</span><span>' + esc(f[k]) + '</span></div>').join('');
+    const cols = page.colours.map((c) => '<div><span class="cd"></span>' + esc(c.name) + '<small>' + esc(c.parts) + '</small></div>').join('');
+    const finds = page.finds.map((x) => '<span><i></i><b>' + esc(x) + '</b></span>').join('');
+    const FOODW = /\b(berry|berries|nut|nuts|acorn|acorns|grass|grasses|leaf|leaves|seed|seeds|fruit|fruits|mushroom|mushrooms|apple|apples|root|roots|bark|twig|twigs|insect|insects|fish|worm|worms|clover|corn)\b/i;
+    const act = page.activity;
+    let actTitle = (!act || (/\b(food|foods|eat|eats|eating|diet|meal|meals)\b/i.test(act) && page.finds.some((x) => !FOODW.test(x))))
+      ? 'Find them! Tick each one you spot in the picture.' : act;
+    // a list read from the drawing needs a heading that asks to find things
+    if (page.listFromDrawing && !/\b(find|spot)\b/i.test(act)) actTitle = 'Can you find these?';
+    const know = String(f.know || '').replace(/^\s*did you know\s*[?:,.\-–—]*\s*/i, '');
+    const knowT = know.charAt(0).toUpperCase() + know.slice(1);
+    return '<div class="pg fs"><div class="chapter">' + esc(page.category) + '</div><div class="h1 ' + (name.length > 12 ? 'long' : '') + '">' + esc(name) + '</div>'
+      + '<p class="intro">' + esc(page.intro) + '</p><div class="rows">' + rows + '</div>'
+      + (knowT ? '<div class="bx"><h4>Did you know?</h4><p>' + esc(knowT) + '</p></div>' : '')
+      + (cols ? '<div class="bx"><h4>Color guide</h4><p class="hint">Color each circle, then use these colors on the next page.</p><div class="swg">' + cols + '</div></div>' : '')
+      + '<div class="bx"><h4>' + esc(actTitle) + '</h4>' + (finds ? '<div class="fl">' + finds + '</div>' : '') + '</div></div>';
   }
 
-  const C = { green: [47, 93, 58], green2: [63, 122, 76], gold: [242, 167, 59], gold2: [255, 239, 207], ink: [31, 42, 34], muted: [93, 107, 96], line: [230, 223, 207], leaf: [237, 245, 234] };
-
-  function factSheet(doc, age) {
-    const W = 210, M = 15, inner = W - 2 * M;
-    // Try normal sizes first; shrink a little if the facts are long.
-    for (let scale = 1; scale >= 0.72; scale -= 0.04) {
-      const ops = [];
-      const ok = layoutFacts(doc, scale, ops, W, M, inner, age);
-      if (ok || scale <= 0.73) { ops.forEach((op) => op()); return; }
-    }
-  }
-
-  function layoutFacts(doc, s, ops, W, M, inner, age) {
-    const bodyPt = 11.5 * s, labelPt = 12 * s, introPt = 13 * s;
-    const lh = (pt) => pt * 0.3528 * 1.38; // line height in mm
-    // Header band
-    ops.push(() => {
-      doc.setFillColor(...C.green); doc.rect(0, 0, W, 42, 'F');
-      doc.setFillColor(...C.gold); doc.rect(0, 42, W, 2.2, 'F');
-      doc.setFont('ArchivoBlack', 'normal'); doc.setTextColor(255, 255, 255);
-      const title = doc.splitTextToSize(page.name, inner);
-      doc.setFontSize(title.length > 1 ? 24 : 30);
-      doc.text(title.slice(0, 2), M, title.length > 1 ? 18 : 22);
-      doc.setFont('Poppins', 'normal'); doc.setFontSize(11); doc.setTextColor(225, 240, 228);
-      doc.text([page.category, age].filter(Boolean).join('  ·  ') || 'Fact sheet', M, 35);
-    });
-    let y = 54;
-    if (page.intro) {
-      doc.setFont('Poppins', 'normal'); doc.setFontSize(introPt);
-      const lines = doc.splitTextToSize(page.intro, inner);
-      const yy = y;
-      ops.push(() => { doc.setFont('Poppins', 'normal'); doc.setFontSize(introPt); doc.setTextColor(...C.ink); doc.text(lines, M, yy + introPt * 0.3528); });
-      y += lines.length * lh(introPt) + 6;
-    }
-    // Fact boxes: two columns, "activity" full width at the end.
-    const gap = 6, colW = (inner - gap) / 2, pad = 4.5;
-    const boxes = page.facts.map(([key, label, text]) => ({ key, label, text, full: key === 'activity' }));
-    const measure = (b, w) => {
-      doc.setFont('Poppins', 'normal'); doc.setFontSize(bodyPt);
-      b.lines = doc.splitTextToSize(b.text, w - 2 * pad);
-      b.h = pad + lh(labelPt) + b.lines.length * lh(bodyPt) + pad - 1;
+  // Measures every label with the font: 3 columns only if all fit, else 2; smaller type only as a last resort.
+  function layoutFinds(pg) {
+    const box = pg.querySelector('.fl');
+    if (!box) return;
+    const labels = [...box.querySelectorAll('b')].map((b) => b.textContent), inner = box.clientWidth, ctx = document.createElement('canvas').getContext('2d');
+    const fits = (cols, px) => {
+      ctx.font = '600 ' + px + 'px Poppins, sans-serif';
+      const room = (inner - 14 * (cols - 1)) / cols - 30 - 10 - 6;
+      return labels.every((t) => ctx.measureText(t).width <= room);
     };
-    const rows = [];
-    let pending = [];
-    boxes.forEach((b) => {
-      if (b.full) { if (pending.length) rows.push(pending); pending = []; rows.push([b]); }
-      else { pending.push(b); if (pending.length === 2) { rows.push(pending); pending = []; } }
-    });
-    if (pending.length) rows.push(pending);
-    rows.forEach((row) => {
-      const w = row.length === 1 && row[0].full ? inner : colW;
-      row.forEach((b) => measure(b, w));
-      const h = Math.max(...row.map((b) => b.h));
-      const yy = y;
-      row.forEach((b, i) => {
-        const x = M + i * (colW + gap);
-        ops.push(() => {
-          const hot = b.key === 'wow' || b.key === 'know';
-          doc.setDrawColor(...(hot ? C.gold : C.line)); doc.setLineWidth(0.6);
-          doc.setFillColor(...(hot ? C.gold2 : b.key === 'activity' ? C.leaf : [255, 255, 255]));
-          doc.roundedRect(x, yy, w, h, 3.5, 3.5, 'FD');
-          doc.setFont('Poppins', 'bold'); doc.setFontSize(labelPt); doc.setTextColor(...C.green2);
-          doc.text(b.label, x + pad, yy + pad + labelPt * 0.3528);
-          doc.setFont('Poppins', 'normal'); doc.setFontSize(bodyPt); doc.setTextColor(...C.ink);
-          doc.text(b.lines, x + pad, yy + pad + lh(labelPt) + bodyPt * 0.3528 + 0.6);
-        });
-      });
-      y += h + gap;
-    });
-    ops.push(() => footer(doc, 'Fact sheet'));
-    return y <= 280;
+    const MIN = 13.4; /* 10pt */
+    let cols = 3, px = 19;
+    if (!fits(3, px)) { cols = 2; while (px > MIN && !fits(2, px)) px = Math.max(MIN, px - 0.5); }
+    box.style.gridTemplateColumns = 'repeat(' + cols + ',minmax(0,1fr))';
+    box.style.fontSize = px + 'px';
   }
 
-  function footer(doc, label) {
-    doc.setFont('Poppins', 'normal'); doc.setFontSize(9); doc.setTextColor(...C.muted);
-    doc.text(page.site + '  ·  ' + page.siteUrl, 15, 289);
-    doc.text(label, 195, 289, { align: 'right' });
+  // Shrinks the fact page step by step until it fits above the footer.
+  function fitFact(pg) {
+    layoutFinds(pg);
+    const limit = PAGE_H - 46;
+    const over = () => { const last = pg.lastElementChild; return !!last && last.offsetTop + last.offsetHeight > limit; };
+    const setF = (r, i) => { pg.style.setProperty('--rf', r + 'px'); pg.style.setProperty('--if', i + 'px'); pg.style.setProperty('--bf', (r - 0.5) + 'px'); };
+    setF(19, 21);
+    for (let k = 0; k <= 4 && over(); k++) setF(19 - k, 21 - k);
+    for (let r = 14; r >= 10 && over(); r--) setF(r, Math.max(r + 2, 12));
   }
 
-  async function coloringPage(doc, svgText) {
-    doc.addPage('a4', 'portrait');
-    doc.setFont('ArchivoBlack', 'normal'); doc.setFontSize(20); doc.setTextColor(...C.ink);
-    doc.text(doc.splitTextToSize(page.name, 120)[0], 15, 18);
-    doc.setFont('Poppins', 'normal'); doc.setFontSize(11); doc.setTextColor(...C.muted);
-    doc.text('My name: ______________________', 195, 18, { align: 'right' });
-    const { svg, ratio } = parseSvg(svgText);
-    const boxX = 15, boxY = 26, boxW = 180, boxH = 255;
-    let w = boxW, h = boxW * ratio;
-    if (h > boxH) { h = boxH; w = boxH / ratio; }
-    const x = boxX + (boxW - w) / 2, y = boxY + (boxH - h) / 2;
-    // svg2pdf reads computed styles, so the SVG must be in the document.
-    const holder = document.createElement('div');
-    holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;height:800px;overflow:hidden;';
-    const node = document.importNode(svg, true);
-    node.setAttribute('width', '800'); node.setAttribute('height', String(Math.round(800 * ratio)));
-    holder.appendChild(node);
-    document.body.appendChild(holder);
-    try { await doc.svg(node, { x, y, width: w, height: h }); }
-    finally { holder.remove(); }
-    footer(doc, 'Coloring page');
+  // The fonts must be there before labels are measured.
+  async function sheetFonts() {
+    try {
+      await Promise.all(['600 19px Poppins', '400 19px Poppins', '700 19px Poppins', '400 58px "Archivo Black"'].map((f) => document.fonts.load(f)));
+      await document.fonts.ready;
+    } catch (e) { /* fine */ }
+  }
+
+  // A square QR code of the page's short address, drawn as vectors.
+  function drawQr(doc, x, y, side) {
+    const qr = window.qrcode(0, 'M');
+    qr.addData('https://' + page.site + '/' + page.num);
+    qr.make();
+    const n = qr.getModuleCount(), m = side / n;
+    doc.setFillColor(0, 0, 0);
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (!qr.isDark(r, c)) continue;
+        let run = 1; // neighbours as one bar, so no hairlines show between them
+        while (c + run < n && qr.isDark(r, c + run)) run++;
+        doc.rect(x + c * m, y + r * m, run * m, m + 0.05, 'F');
+        c += run - 1;
+      }
+    }
   }
 
   async function buildPdf() {
-    await loadScript('/vendor/jspdf.umd.min.js');
-    await loadScript('/vendor/svg2pdf.umd.min.js');
-    const [fonts, svgText] = await Promise.all([getFonts(), getSvgText(page.svg)]);
-    const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
-    FONT_FILES.forEach(([url, family, style], i) => {
-      const file = url.split('/').pop();
-      doc.addFileToVFS(file, fonts[i]);
-      doc.addFont(file, family, style);
-    });
-    doc.setProperties({ title: page.name + ' coloring page and facts', creator: page.site, subject: 'Coloring page' });
-    factSheet(doc, page.age);
-    await coloringPage(doc, svgText);
-    return doc;
+    await Promise.all(['/vendor/jspdf.umd.min.js', '/vendor/html2canvas.min.js', '/vendor/qrcode.min.js'].map(loadScript));
+    await loadScript('/vendor/svg2pdf.umd.min.js'); // needs jsPDF
+    const { svg } = parseSvg(await getSvgText(page.svg));
+    const sheets = document.createElement('div');
+    sheets.style.cssText = 'position:fixed;left:-10000px;top:0';
+    sheets.innerHTML = factHTML();
+    document.body.appendChild(sheets);
+    try {
+      await sheetFonts();
+      const fact = sheets.querySelector('.pg');
+      fitFact(fact);
+      const doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4', compress: true });
+      doc.setProperties({ title: page.name + ' coloring page and facts', creator: 'Rangoo', subject: 'Coloring page' });
+      const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
+      const footer = () => { doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(0); doc.text(footText(), W / 2, H - 20, { align: 'center' }); };
+      // page 1: fact sheet, rendered sharp (about 300 dpi)
+      const cv = await window.html2canvas(fact, { scale: 3.125, backgroundColor: '#fff', width: PAGE_W, height: PAGE_H });
+      doc.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, W, H);
+      footer();
+      // page 2: coloring page, kept as true vectors
+      doc.addPage('a4');
+      const QR = 18 * 72 / 25.4, qrX = W - 24 - QR, qrY = H - 14 - QR; // 18 mm, bottom right
+      const top = 22, boxW = W - 48;
+      const boxH = page.num ? qrY - 8 - top : H - top - 42; // the art stops above the code
+      const vb = svg.getAttribute('viewBox').split(/[\s,]+/).map(Number);
+      const r = Math.min(boxW / vb[2], boxH / vb[3]), w = vb[2] * r, h = vb[3] * r;
+      // svg2pdf reads computed styles, so the SVG must be in the document.
+      const node = document.importNode(svg, true);
+      node.setAttribute('width', vb[2]); node.setAttribute('height', vb[3]);
+      sheets.appendChild(node);
+      await doc.svg(node, { x: (W - w) / 2, y: top + (boxH - h) / 2, width: w, height: h });
+      footer();
+      if (page.num) drawQr(doc, qrX, qrY, QR);
+      return doc;
+    } finally {
+      sheets.remove();
+    }
   }
+
+  // Characters a file name cannot hold are dropped.
+  const fileName = (end) => page.name.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() + end;
 
   const dl = document.getElementById('dl');
   if (dl) dl.addEventListener('click', async () => {
@@ -198,7 +184,7 @@
     say('Preparing your PDF…');
     try {
       const doc = await buildPdf();
-      doc.save(page.id + '-rangoo.pdf');
+      doc.save(fileName(' - Rangoo coloring page.pdf'));
       say('Your PDF is downloading. Page 1 is the fact sheet, page 2 is the coloring page.');
     } catch (e) {
       console.error(e);
@@ -249,7 +235,7 @@
     png.disabled = true;
     say('Preparing your picture…');
     try {
-      saveBlob(await buildPng(), page.id + '-rangoo.png');
+      saveBlob(await buildPng(), fileName(' - Rangoo coloring page.png'));
       say('Your picture is downloading.');
     } catch (e) {
       console.error(e);
@@ -732,7 +718,7 @@
       closePops();
       canvas.toBlob((blob) => {
         if (!blob) return;
-        saveBlob(blob, page.id + '-my-coloring.png');
+        saveBlob(blob, fileName(' - my Rangoo coloring.png'));
         changed = false;
       }, 'image/png');
     }));
@@ -844,17 +830,23 @@
     });
   }
 
-  /* ---------- colored example on the page ---------- */
-  const sampleBox = document.getElementById('sample');
-  const sampleDlg = document.getElementById('sample-dlg');
-  if (sampleBox && sampleDlg) {
-    const thumb = sampleBox.querySelector('img');
-    // Hide the example rather than show a broken picture.
-    const gone = () => { sampleBox.hidden = true; };
-    thumb.addEventListener('error', gone);
-    if (thumb.complete && !thumb.naturalWidth) gone();
-    sampleBox.querySelector('button').addEventListener('click', () => sampleDlg.showModal());
-    // A tap on the dark area around the dialog closes it too (Esc and Close already do).
-    sampleDlg.addEventListener('click', (e) => { if (e.target === sampleDlg) sampleDlg.close(); });
+  /* ---------- "See it coloured" swaps the outline for the sample ---------- */
+  const see = document.getElementById('see');
+  const art = document.getElementById('art-img');
+  if (see && art) {
+    const outline = { src: art.getAttribute('src'), alt: art.alt };
+    const show = (on) => {
+      see.setAttribute('aria-pressed', String(on));
+      see.textContent = on ? 'See the outline' : 'See it coloured';
+      art.src = on ? see.dataset.sample : outline.src;
+      art.alt = on ? see.dataset.alt : outline.alt;
+    };
+    see.addEventListener('click', () => show(see.getAttribute('aria-pressed') !== 'true'));
+    // Hide the button rather than show a broken picture.
+    art.addEventListener('error', () => {
+      if (see.getAttribute('aria-pressed') !== 'true') return;
+      show(false);
+      see.hidden = true;
+    });
   }
 })();

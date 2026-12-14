@@ -7,12 +7,14 @@
 //   getPage(id)          -> { id, data, updated_at } | null   (published only)
 //   getFile(id, name)    -> { body, contentType } | null  (art.svg, preview.webp, pin.webp, pin.jpg,
 //                           sample.webp; the Studio resolves where legacy files live)
+//   lastUpdated()        -> when a published page last changed
 // All writes happen only in the Studio.
 
-import { SITE, HABITATS, SEASONAL, MORE, THEME_EMOJI, AGES, FACT_FIELDS, FALLBACK_CATEGORIES } from './catalog.js';
+import { SITE, HABITATS, THEMES, MORE, THEME_EMOJI, AGES, FACT_FIELDS } from './catalog.js';
+import { colourGroups, findsOf } from './sheet-data.js';
 
 const PUBLIC_FILES = { 'art.svg': 'image/svg+xml', 'preview.webp': 'image/webp', 'pin.webp': 'image/webp', 'pin.jpg': 'image/jpeg', 'sample.webp': 'image/webp' };
-const INDEX_TTL = 300; // seconds the list of published pages and categories is cached
+const INDEX_TTL = 300; // seconds the list of published pages and categories is cached at most
 
 export default {
   async fetch(request, env, ctx) {
@@ -24,10 +26,14 @@ export default {
       if (path === '/') return html(renderHome(await getIndex(env, ctx), url));
       if (path === '/robots.txt') return text(`User-agent: *\nAllow: /\nSitemap: ${url.origin}/sitemap.xml\n`);
       if (path === '/sitemap.xml') return renderSitemap(await getIndex(env, ctx), url);
-      if (path === '/search') return html(renderSearch(await getIndex(env, ctx), url));
+      if (path === '/search') return renderSearch(await getIndex(env, ctx), url);
+      if (path === '/privacy') { await getIndex(env, ctx); return html(renderPrivacy(url)); }
+      if (path === '/find') return redirectToNumber(url);
+      if (path === '/feeds/pinterest/bulk.csv') return renderBulkCsv(await getIndex(env, ctx), url);
       if (path === '/feeds/pinterest/index.json') return renderBoards(await getIndex(env, ctx), url);
 
       let m;
+      if ((m = path.match(/^\/(\d{1,7})$/))) return renderNumber(await getIndex(env, ctx), Number(m[1]), url);
       if ((m = path.match(/^\/habitat\/([a-z0-9-]+)$/))) return renderGroup(await getIndex(env, ctx), m[1], url);
       if ((m = path.match(/^\/category\/([a-z0-9-]+)$/))) return renderCategory(await getIndex(env, ctx), m[1], url);
       if ((m = path.match(/^\/theme\/([a-z0-9-]+)$/))) return renderTheme(await getIndex(env, ctx), m[1], url);
@@ -63,11 +69,12 @@ function slugify(v) {
   return str(v).normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
 
-const GROUPS = [...HABITATS, SEASONAL, MORE];
-const GROUP_BY_ID = new Map(GROUPS.map(g => [g.id, g]));
+const HABITAT_BY_ID = new Map(HABITATS.map(h => [h.id, h]));
 const AGE_BY_KEY = new Map(AGES.map(a => [a.key, a]));
-const FALLBACK_BY_ID = new Map(FALLBACK_CATEGORIES.map(c => [c.id, c]));
-const SEASON_RE = /seasonal|holiday|christmas|gingerbread|halloween|diwali|easter|thanksgiving|hanukkah|valentine|new-year|(^|-)(holi|eid)(-|$)/;
+const SEASON_RE = /seasonal|holiday|(^|-)themes?(-|$)|christmas|gingerbread|halloween|diwali|easter|thanksgiving|hanukkah|valentine|new-year|(^|-)(holi|eid)(-|$)/;
+
+// The groups the current pages use, for the footer. Set whenever the index is read.
+let navGroups = [];
 
 // "Ages 4-6", "4–6" and "4-6" are all the key "4-6". Anything else is ''.
 function ageKey(value) {
@@ -78,40 +85,46 @@ function ageKey(value) {
 
 function ageText(key) { return AGE_BY_KEY.get(key)?.label || ''; }
 
-// Which group a Studio category belongs to: its own group name, else what its ID says.
+// Which group a Studio category belongs to: its group name, else what its ID says.
 function groupOf(c) {
   const g = slugify(c.group);
-  if (g !== MORE.id && GROUP_BY_ID.has(g)) return g;
-  if (SEASON_RE.test(g) || SEASON_RE.test(c.id)) return SEASONAL.id;
+  if (g === MORE.id) return MORE.id;
+  if (g === THEMES.id || SEASON_RE.test(g) || SEASON_RE.test(c.id)) return THEMES.id;
+  if (g) return g;
   return HABITATS.find(h => c.id === h.id || c.id.startsWith(h.id + '-'))?.id || MORE.id;
 }
 
 function toCategory(c) {
-  const fallback = FALLBACK_BY_ID.get(c.id);
+  const group = groupOf(c);
   return {
     id: c.id,
-    name: str(c.name) || fallback?.name || titleize(c.id),
-    blurb: str(c.blurb) || fallback?.blurb || '',
-    group: groupOf(c),
+    name: str(c.name) || titleize(c.id),
+    blurb: str(c.blurb),
+    group,
+    groupName: str(c.group) || titleize(group),
     order: Number(c.order) || 0,
   };
 }
 
-// Turn a Studio record into what the site needs. Null if it has no public artwork.
-function normalize(id, d, updatedAt, categoryIds) {
-  let files = d.files || {}, altText = d.altText, sampleReviewed = d.sampleReviewed, legacyAge = d.defaultVersion;
-  // Older records kept one artwork per age; the default version is the page's artwork now.
-  if (d.versions && Object.keys(d.versions).length) {
-    const ready = Object.keys(d.versions).filter(k => d.versions[k]?.ready === true);
-    if (!ready.length) return null;
-    legacyAge = ready.includes(d.defaultVersion) ? d.defaultVersion : ready[0];
-    const v = d.versions[legacyAge];
-    files = v.files || {};
-    altText = v.altText;
-    sampleReviewed = v.sampleReviewed;
-  }
-  const has = (key, name) => Boolean(files[key] || files[name]);
+function groupById(data, id) {
+  if (id === THEMES.id) return THEMES;
+  if (id === MORE.id) return MORE;
+  if (HABITAT_BY_ID.has(id)) return HABITAT_BY_ID.get(id);
+  const c = data.categories.find(x => x.group === id);
+  return c ? { id, name: c.groupName, blurb: '', emoji: MORE.emoji } : null;
+}
 
+// Habitats that have pages: the known ones in their usual order, then any the Studio added.
+function habitatGroups(data) {
+  const ids = [...HABITATS.map(h => h.id), ...new Set(data.categories.map(c => c.group))];
+  return [...new Set(ids)].filter(id => id !== THEMES.id && id !== MORE.id)
+    .map(id => groupById(data, id)).filter(g => g && groupContents(data, g.id).pages.length);
+}
+
+// Turn a Studio record into what the site needs. PublicReader already gives one age and one artwork.
+function normalize(id, d, updatedAt, categoryIds) {
+  const files = d.files || {};
+  const has = (key, name) => Boolean(files[key] || files[name]);
   const category = slugify(d.category || d.categoryId)
     || [...categoryIds].sort((a, b) => b.length - a.length).find(c => id.startsWith(c + '-'))
     || MORE.id;
@@ -119,30 +132,41 @@ function normalize(id, d, updatedAt, categoryIds) {
   const name = str(d.name || d.title || d.animal) || titleize(rest);
   const facts = d.facts && typeof d.facts === 'object' ? d.facts : {};
   const theme = str(d.theme).toLowerCase();
+  const num = Number(d.num);
   return {
     id,
+    num: Number.isInteger(num) && num > 0 ? num : 0,
     name,
     category,
     categoryName: str(d.categoryName),
-    age: ageKey(d.age) || ageKey(legacyAge),
-    subject: str(d.subject),
+    age: ageKey(d.age),
+    subject: str(d.subject) || name.toLowerCase(),
     theme,
     themeSlug: slugify(theme),
     seoTitle: str(d.seoTitle),
-    altText: str(altText) || `${name} coloring page`,
+    altText: str(d.altText) || `${name} coloring page`,
+    metaDescription: str(d.metaDescription),
     hasPreview: has('preview', 'preview.webp'),
     hasPin: has('pin', 'pin.webp'),
     hasPinJpg: has('pinJpg', 'pin.jpg'),
-    hasSample: has('sample', 'sample.webp') && sampleReviewed !== false,
+    hasSample: has('sample', 'sample.webp') && d.sampleReviewed !== false,
     pinTitle: str(d.pinTitle),
     pinDescription: str(d.pinDescription),
     board: str(d.pinterestBoard),
     intro: str(facts.intro || d.intro),
     facts: Object.fromEntries(FACT_FIELDS.map(([k]) => [k, str(facts[k])])),
-    version: String(d.publishedAt || updatedAt || '').replace(/[^0-9]/g, '').slice(0, 14),
+    activity: str(facts.activity),
+    colours: colourGroups(list(facts.colors)),
+    // saved by every change in the Studio, so new artwork gets a new address
+    version: String(updatedAt || d.publishedAt || '').replace(/[^0-9]/g, '').slice(0, 14),
     publishedAt: d.publishedAt || updatedAt || '',
     tags: Array.isArray(d.tags) ? d.tags.map(String) : [],
   };
+}
+
+// The Studio saves lists either as arrays or as one comma separated text.
+function list(v) {
+  return (Array.isArray(v) ? v : String(v || '').split(',')).map(x => String(x).trim()).filter(Boolean);
 }
 
 function str(v) {
@@ -151,28 +175,42 @@ function str(v) {
   return String(v).trim();
 }
 
-// All published pages (light fields only) and the Studio's categories. Cached in memory
-// and in the edge cache so busy days don't read every row from D1 on every visit.
+// All published pages (light fields only) and the Studio's categories. Cached in memory and in
+// the edge cache, and rebuilt as soon as the Studio says a published page changed.
 async function getIndex(env, ctx) {
-  const now = Date.now();
-  if (env.LOCAL_DEV) return loadIndexFromDb(env);
-  if (memIndex && now - memIndex.at < 60_000) return memIndex.data;
+  const data = await cachedIndex(env, ctx);
+  navGroups = habitatGroups(named(data));
+  if (groupContents(named(data), THEMES.id).pages.length) navGroups = [...navGroups, THEMES];
+  return data;
+}
 
+async function cachedIndex(env, ctx) {
+  if (env.LOCAL_DEV) return loadIndexFromDb(env);
+  const now = Date.now();
+  const stamp = await lastUpdated(env);
+  if (memIndex && memIndex.stamp === stamp && now - memIndex.at < INDEX_TTL * 1000) return memIndex.data;
+
+  // The stamp is part of the key: any different answer from the Studio means a fresh index.
   const cache = caches.default;
-  const key = new Request('https://cache.rangoo.internal/index-v4');
+  const key = new Request(`https://cache.rangoo.internal/index-v5?u=${encodeURIComponent(stamp)}`);
   const hit = await cache.match(key);
   if (hit) {
     const data = await hit.json();
-    memIndex = { at: now, data };
+    memIndex = { at: now, stamp, data };
     return data;
   }
   const data = await loadIndexFromDb(env);
-  if (data.fallback) return data; // don't keep the stand-in category list around
-  memIndex = { at: now, data };
+  if (data.derived) return data; // don't keep the stand-in category list around
+  memIndex = { at: now, stamp, data };
   ctx.waitUntil(cache.put(key, new Response(JSON.stringify(data), {
     headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${INDEX_TTL}` },
   })));
   return data;
+}
+
+async function lastUpdated(env) {
+  try { return String((await studio(env).lastUpdated()) || ''); }
+  catch (err) { console.error('lastUpdated failed:', err); return ''; }
 }
 
 function studio(env) {
@@ -180,32 +218,39 @@ function studio(env) {
   return env.STUDIO;
 }
 
+// The Studio's categories, or null when it cannot list them.
 async function loadCategories(env) {
   try {
-    const list = await studio(env).listCategories();
-    if (!Array.isArray(list)) throw new Error('listCategories did not return a list');
-    return { list: list.filter(c => c && /^[a-z0-9-]+$/.test(c.id)), fallback: false };
+    const found = await studio(env).listCategories();
+    if (!Array.isArray(found)) throw new Error('listCategories did not return a list');
+    return found.filter(c => c && /^[a-z0-9-]+$/.test(c.id));
   } catch (err) {
-    console.error('Using the built-in category list:', err);
-    return { list: FALLBACK_CATEGORIES, fallback: true };
+    console.error('Deriving categories from the pages:', err);
+    return null;
   }
+}
+
+// Stand-in for listCategories: the categories the published pages name.
+function categoriesFromPages(pages) {
+  const m = new Map();
+  for (const p of pages) if (p.category !== MORE.id && !m.has(p.category)) m.set(p.category, { id: p.category, name: p.categoryName });
+  return [...m.values()];
 }
 
 async function loadIndexFromDb(env) {
   const [rows, cats] = await Promise.all([studio(env).listPublished(), loadCategories(env)]);
-  const categories = cats.list.map(toCategory).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
-  const ids = new Set([...categories.map(c => c.id), ...FALLBACK_BY_ID.keys()]);
+  const ids = new Set((cats || []).map(c => c.id));
   const pages = [];
   for (const r of rows || []) {
     const d = typeof r.data === 'string' ? safeJson(r.data) : r.data;
     if (!d || !isPublished(d) || !/^[a-z0-9-]+$/.test(r.id)) continue;
-    const p = normalize(r.id, d, r.updated_at, ids);
-    if (!p) continue;
-    const { facts, ...light } = p;
-    pages.push({ ...light, intro: p.intro.slice(0, 220) });
+    const { facts, colours, activity, ...light } = normalize(r.id, d, r.updated_at, ids);
+    pages.push({ ...light, intro: light.intro.slice(0, 220) });
   }
   pages.sort((a, b) => a.name.localeCompare(b.name));
-  return { pages, categories, fallback: cats.fallback };
+  const categories = (cats || categoriesFromPages(pages)).map(toCategory)
+    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+  return { pages, categories, derived: !cats };
 }
 
 function safeJson(t) { try { return JSON.parse(t); } catch { return null; } }
@@ -215,7 +260,9 @@ async function getPage(env, id, categories) {
   if (!r) return null;
   const d = typeof r.data === 'string' ? safeJson(r.data) : r.data;
   if (!d || !isPublished(d)) return null;
-  return normalize(id, d, r.updated_at, new Set([...categories.map(c => c.id), ...FALLBACK_BY_ID.keys()]));
+  const p = normalize(id, d, r.updated_at, new Set(categories.map(c => c.id)));
+  // the checklist is worked out from the Studio's own fields, like its printed sheet
+  return { ...p, record: { checklist: d.checklist, around: d.around } };
 }
 
 /* ---------------- files (via the Studio) ---------------- */
@@ -275,10 +322,14 @@ function pageTitle(p) {
   const theme = titleize(p.themeSlug);
   const lacksTheme = t => theme && !slugify(t).includes(p.themeSlug);
   if (p.seoTitle) return lacksTheme(p.seoTitle) ? `${theme} ${p.seoTitle}` : p.seoTitle;
-  if (!theme) return `${p.name} Coloring Page + Fun Facts for Kids`;
   // "Polar bear (Christmas)" reads better as "Christmas Polar bear".
   const name = p.name.replace(/\s*\(([^)]*)\)$/, (all, inner) => (slugify(inner) === p.themeSlug ? '' : all));
   return `${lacksTheme(name) ? `${theme} ` : ''}${name} Coloring Page + Facts for Kids`;
+}
+
+// What the page is called on screen: the subject, with its theme where there is one.
+function heading(p) {
+  return pageTitle(p).replace(/\s*colou?ring page\b.*$/i, '').trim() || p.name;
 }
 
 function themeBadge(p) {
@@ -288,6 +339,18 @@ function themeBadge(p) {
 
 function ageBadge(p) {
   return p.age ? `<span class="badge">${esc(ageText(p.age))}</span>` : '';
+}
+
+function numBadge(p) {
+  return p.num ? `<span class="badge num">#${p.num}</span>` : '';
+}
+
+function numberForm(id, big) {
+  return `<form class="find${big ? ' find-big' : ''}" action="/find" method="get">
+      <label${big ? '' : ' class="sr"'} for="${id}">${big ? 'Find your page' : 'Find your page by number'}</label>
+      <span class="find-row"><input id="${id}" name="n" type="text" inputmode="numeric" pattern="#?[0-9]{1,7}" maxlength="8" required placeholder="${big ? 'Page number, e.g. 42' : 'No. #'}">
+      <button type="submit">Go</button></span>
+    </form>`;
 }
 
 function layout({ title, description, url, body, canonical, image, imageAlt, jsonLd, scripts = '' }) {
@@ -308,10 +371,11 @@ function layout({ title, description, url, body, canonical, image, imageAlt, jso
 <meta property="og:type" content="website">
 <meta property="og:url" content="${esc(canon)}">
 ${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imageAlt ? `<meta property="og:image:alt" content="${esc(imageAlt)}">` : ''}<meta name="twitter:card" content="summary_large_image">` : ''}
+<meta name="twitter:title" content="${esc(title || SITE.name)}">
 <meta name="theme-color" content="#2f5d3a">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=12">
+<link rel="stylesheet" href="/assets/style.css?v=13">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body>
@@ -324,6 +388,7 @@ ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(
       <input id="q" name="q" type="search" placeholder="Search: fox, owl, flowers…" value="${esc(url.pathname === '/search' ? url.searchParams.get('q') || '' : '')}">
       <button type="submit" aria-label="Search">🔍</button>
     </form>
+    ${numberForm('num-top')}
   </div>
 </header>
 <main id="main">
@@ -331,11 +396,11 @@ ${body}
 </main>
 <footer class="foot">
   <div class="wrap">
-    <p><strong>${esc(SITE.name)}</strong>. Free for home and classroom use.</p>
-    <nav aria-label="Habitats">${[...HABITATS, SEASONAL].map(h => `<a href="/habitat/${h.id}">${esc(h.name)}</a>`).join('')}</nav>
+    <p>${esc(SITE.footer)}</p>
+    <nav aria-label="Footer">${navGroups.map(g => `<a href="/habitat/${g.id}">${esc(g.name)}</a>`).join('')}<a href="/privacy">Privacy</a></nav>
   </div>
 </footer>
-<script src="/assets/app.js?v=13" defer></script>
+<script src="/assets/app.js?v=14" defer></script>
 ${scripts}
 </body>
 </html>`;
@@ -344,8 +409,8 @@ ${scripts}
 function card(p) {
   return `<a class="card" href="/page/${p.id}">
   <span class="thumb"><img src="${imgUrl(p)}" alt="${esc(p.altText)}" loading="lazy" width="300" height="400"></span>
-  <span class="card-t">${esc(p.name)}</span>
-  <span class="card-m">${esc(p.categoryName)} ${ageBadge(p)} ${themeBadge(p)}</span>
+  <span class="card-t">${esc(heading(p))}</span>
+  <span class="card-m">${esc(p.categoryName)} ${numBadge(p)} ${ageBadge(p)} ${themeBadge(p)}</span>
 </a>`;
 }
 
@@ -376,7 +441,7 @@ function named(data) {
   const byId = new Map(data.categories.map(c => [c.id, c]));
   const pages = data.pages.map(p => {
     const c = byId.get(p.category);
-    return { ...p, categoryName: c?.name || p.categoryName || FALLBACK_BY_ID.get(p.category)?.name || (p.category === MORE.id ? '' : titleize(p.category)) };
+    return { ...p, categoryName: c?.name || p.categoryName || (p.category === MORE.id ? '' : titleize(p.category)) };
   });
   return { pages, categories: data.categories, byId };
 }
@@ -400,14 +465,14 @@ function themesOf(pages) {
   return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
-// What a group holds: its categories, and for Seasonal / More the pages that reach it another way.
+// What a group holds: its categories, and for Themes / More the pages that reach it another way.
 function groupContents(data, id) {
-  const cats = data.categories.filter(c => c.group === id);
+  const cats = data.categories.filter(c => c.group === id && data.pages.some(p => p.category === c.id));
   const inCats = new Set(cats.map(c => c.id));
   // More also lists pages whose category is hidden or deleted.
   const loose = id === MORE.id ? data.pages.filter(p => !data.byId.has(p.category)) : [];
-  const themes = id === SEASONAL.id ? themesOf(data.pages) : [];
-  const pages = data.pages.filter(p => inCats.has(p.category) || loose.includes(p) || (id === SEASONAL.id && p.themeSlug));
+  const themes = id === THEMES.id ? themesOf(data.pages) : [];
+  const pages = data.pages.filter(p => inCats.has(p.category) || loose.includes(p) || (id === THEMES.id && p.themeSlug));
   // A category that only repeats a theme (Christmas and christmas) gets one tile, the theme's.
   const repeats = c => themes.some(([slug]) => slug === slugify(c.name) && data.pages.every(p => p.category !== c.id || p.themeSlug === slug));
   return { cats: cats.filter(c => !repeats(c)), loose, themes, pages };
@@ -445,24 +510,22 @@ function ageFilter(list, base, url) {
 function renderHome(index, url) {
   const data = named(index);
   const counts = countByCategory(data.pages);
-  const groupTile = g => {
-    const n = groupContents(data, g.id).pages.length;
-    return `<a class="tile${n ? '' : ' soon'}" href="/habitat/${g.id}">
+  const groupTile = g => `<a class="tile" href="/habitat/${g.id}">
       <span class="tile-e" aria-hidden="true">${g.emoji}</span>
       <span class="tile-t">${esc(g.name)}</span>
-      <span class="tile-m">${countText(n)}</span>
+      <span class="tile-m">${countText(groupContents(data, g.id).pages.length)}</span>
     </a>`;
-  };
-  const extra = groupContents(data, MORE.id).pages.length ? groupTile(MORE) : '';
-  const habitats = `<section class="wrap">
+  const extra = groupContents(data, MORE.id).pages.length ? [MORE] : [];
+  const groups = [...habitatGroups(data), ...extra];
+  const habitats = groups.length ? `<section class="wrap">
   <h2>Explore by habitat</h2>
-  <div class="tiles">${HABITATS.map(groupTile).join('')}${extra}</div>
-</section>`;
-  const s = groupContents(data, SEASONAL.id);
-  const seasonal = s.pages.length ? `<section class="wrap">
-  <h2><a href="/habitat/${SEASONAL.id}">${SEASONAL.emoji} ${esc(SEASONAL.name)}</a></h2>
-  <p class="lead">${esc(SEASONAL.blurb)}</p>
-  <div class="tiles">${s.themes.map(themeTile).join('')}${s.cats.map(c => categoryTile(c, counts.get(c.id) || 0)).join('')}</div>
+  <div class="tiles">${groups.map(groupTile).join('')}</div>
+</section>` : '';
+  const t = groupContents(data, THEMES.id);
+  const themes = t.pages.length ? `<section class="wrap">
+  <h2><a href="/habitat/${THEMES.id}">${THEMES.emoji} ${esc(THEMES.name)}</a></h2>
+  <p class="lead">${esc(THEMES.blurb)}</p>
+  <div class="tiles">${t.themes.map(themeTile).join('')}${t.cats.map(c => categoryTile(c, counts.get(c.id) || 0)).join('')}</div>
 </section>` : '';
   const december = new Date().getUTCMonth() === 11;
   const body = `
@@ -470,9 +533,10 @@ function renderHome(index, url) {
   <div class="wrap">
     <h1>${esc(SITE.tagline)}</h1>
     <p>${esc(SITE.blurb)}</p>
+    ${numberForm('num-home', true)}
   </div>
 </section>
-${december ? seasonal + habitats : habitats + seasonal}
+${december ? themes + habitats : habitats + themes}
 <section class="wrap">
   <h2>Newest pages</h2>
   ${grid(newest(data.pages).slice(0, 12))}
@@ -484,9 +548,9 @@ ${december ? seasonal + habitats : habitats + seasonal}
 }
 
 function renderGroup(index, id, url) {
-  const g = GROUP_BY_ID.get(id);
-  if (!g) return notFound(url);
   const data = named(index);
+  const g = groupById(data, id);
+  if (!g) return notFound(url);
   const counts = countByCategory(data.pages);
   const { cats, loose, themes, pages } = groupContents(data, id);
   const tiles = themes.map(themeTile).join('') + cats.map(c => categoryTile(c, counts.get(c.id) || 0)).join('');
@@ -497,12 +561,12 @@ function renderGroup(index, id, url) {
   <p class="lead">${esc(g.blurb)}</p>
   ${tiles ? `<div class="tiles">${tiles}</div>` : ''}
   ${loose.length ? `${tiles ? '<h2>More pages</h2>' : ''}${grid(loose)}` : ''}
-  ${!pages.length && !tiles ? `<p class="empty">${id === SEASONAL.id ? 'Holiday pages are coming soon.' : 'Pages for this habitat are coming soon.'}</p>` : ''}
+  ${!pages.length && !tiles ? '<p class="empty">Pages here are coming soon.</p>' : ''}
 </section>`;
   const lower = g.name.toLowerCase();
   return html(layout({
-    title: `${g.name} coloring pages`,
-    description: id === SEASONAL.id ? `${g.blurb}. Free to print.` : `Free printable ${lower} coloring pages with fun facts for kids. ${g.blurb}`,
+    title: id === THEMES.id ? 'Holiday and theme coloring pages' : `${g.name} coloring pages`,
+    description: id === THEMES.id ? `${g.blurb}. Free to print.` : `Free printable ${lower} coloring pages with fun facts for kids. ${g.blurb}`.trim(),
     url, body,
     jsonLd: { '@context': 'https://schema.org', '@graph': [breadcrumbLd(trail, url.origin, `${url.origin}/habitat/${id}`)] },
   }));
@@ -516,8 +580,10 @@ function renderCategory(index, id, url) {
     if (data.pages.some(p => p.category === id)) return Response.redirect(`${url.origin}/habitat/${MORE.id}`, 302);
     return notFound(url);
   }
-  const g = GROUP_BY_ID.get(c.group);
-  const { chips, list } = ageFilter(data.pages.filter(p => p.category === id), `/category/${id}`, url);
+  const inCategory = data.pages.filter(p => p.category === id);
+  if (!inCategory.length) return notFound(url);
+  const g = groupById(data, c.group);
+  const { chips, list } = ageFilter(inCategory, `/category/${id}`, url);
   const trail = [['Home', '/'], [g.name, `/habitat/${g.id}`], [c.name, '']];
   const body = `<section class="wrap">
   ${crumbs(trail)}
@@ -540,7 +606,7 @@ function renderTheme(index, slug, url) {
   if (!all.length) return notFound(url);
   const name = titleize(slug);
   const { chips, list } = ageFilter(all, `/theme/${slug}`, url);
-  const trail = [['Home', '/'], [SEASONAL.name, `/habitat/${SEASONAL.id}`], [name, '']];
+  const trail = [['Home', '/'], [THEMES.name, `/habitat/${THEMES.id}`], [name, '']];
   const body = `<section class="wrap">
   ${crumbs(trail)}
   <h1>${THEME_EMOJI[slug] || '🎉'} ${esc(name)} coloring pages</h1>
@@ -559,17 +625,76 @@ function renderTheme(index, slug, url) {
 function renderSearch(index, url) {
   const data = named(index);
   const q = (url.searchParams.get('q') || '').trim().slice(0, 80);
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const number = q.match(/^#?(\d{1,7})$/);
+  if (number && data.pages.some(p => p.num === Number(number[1]))) return redirect(`${url.origin}/page/${data.pages.find(p => p.num === Number(number[1])).id}`, 302);
+  const words = number ? [] : q.toLowerCase().split(/\s+/).filter(Boolean);
   const results = words.length ? data.pages.filter(p => {
-    const group = GROUP_BY_ID.get(data.byId.get(p.category)?.group);
+    const group = groupById(data, data.byId.get(p.category)?.group);
     const hay = [p.name, p.seoTitle, p.subject, p.theme, p.intro, p.categoryName, group?.name, ...(p.tags || [])].join(' ').toLowerCase();
     return words.every(w => hay.includes(w));
   }) : [];
+  let found = '<p class="lead">Type an animal, plant, place or page number in the search box.</p>';
+  if (number) found = `<p class="lead">There is no page number ${Number(number[1])} yet. It is coming soon.</p>`;
+  else if (q) found = `<p class="lead">${results.length} page${results.length === 1 ? '' : 's'} found.</p>${grid(results)}`;
   const body = `<section class="wrap">
   <h1>${q ? `Results for “${esc(q)}”` : 'Search'}</h1>
-  ${q ? `<p class="lead">${results.length} page${results.length === 1 ? '' : 's'} found.</p>${grid(results)}` : '<p class="lead">Type an animal, plant or place in the search box.</p>'}
+  ${found}
 </section>`;
-  return layout({ title: q ? `Search: ${q}` : 'Search', url, body });
+  return html(layout({ title: q ? `Search: ${q}` : 'Search', url, body }));
+}
+
+function redirect(to, status) {
+  // not kept for ever: the number of a page is the Studio's to change
+  return new Response(null, { status, headers: { location: to, 'cache-control': 'public, max-age=3600' } });
+}
+
+// The number box: /find?n=42 -> /42
+function redirectToNumber(url) {
+  const n = (url.searchParams.get('n') || '').trim().match(/^#?(\d{1,7})$/);
+  return redirect(n ? `${url.origin}/${Number(n[1])}` : `${url.origin}/`, 302);
+}
+
+// /42, the short address printed on the sheets
+function renderNumber(index, num, url) {
+  const page = index.pages.find(p => p.num === num);
+  if (page) return redirect(`${url.origin}/page/${page.id}`, 301);
+  const body = `<section class="wrap narrow soon-page">
+  <h1>This page is coming soon</h1>
+  <p>Page #${num} isn’t ready yet. We add new pages every week.</p>
+  ${numberForm('num-soon', true)}
+  <p><a href="/">See all coloring pages</a></p>
+</section>`;
+  const res = html(layout({ title: `Page #${num} is coming soon`, url, body }), 404);
+  res.headers.set('cache-control', 'public, max-age=60');
+  return res;
+}
+
+function renderPrivacy(url) {
+  const body = `<section class="wrap narrow">
+  <h1>Privacy</h1>
+  <p>${esc(SITE.name)} is made for children and the grown-ups who print with them.</p>
+  <h2>No cookies</h2>
+  <p>This site sets no cookies and asks for no name, email or account.</p>
+  <h2>Page-view statistics</h2>
+  <p>We count page views with Cloudflare Web Analytics. The numbers are anonymous and are not used to follow anyone from site to site.</p>
+  <h2>Coloring on screen</h2>
+  <p>Your coloring stays on your own device. It is never sent to us.</p>
+  <h2>Artwork</h2>
+  <p>The artwork and texts on this site are AI-assisted and reviewed before they are published.</p>
+</section>`;
+  return layout({ title: 'Privacy', description: `How ${SITE.name} treats your privacy: no cookies and anonymous statistics.`, url, body });
+}
+
+/* ---------------- one page ---------------- */
+
+// Swatch colours for the guide on screen; the printed sheet keeps empty circles to colour in.
+const SWATCH = { white: '#ffffff', black: '#2b2b2b', orange: '#f57c1f', brown: '#8d5a3b', red: '#d9362e', yellow: '#fdd835', green: '#43a047', blue: '#1e88e5', grey: '#9e9e9e', gray: '#9e9e9e', pink: '#f48fb1', purple: '#8e24aa', violet: '#7e57c2', tan: '#d2b48c', gold: '#e6b422', golden: '#e6b422', cream: '#fff3d6', silver: '#c7ccd1', beige: '#e8dcc0', turquoise: '#26c6da' };
+
+function swatch(name) {
+  const hues = name.toLowerCase().match(/[a-z]+/g)?.filter(w => SWATCH[w]) || [];
+  if (!hues.length) return '';
+  const [a, b] = [SWATCH[hues[hues.length - 1]], SWATCH[hues[0]]];
+  return hues.length > 1 && a !== b ? ` style="background:linear-gradient(135deg,${b} 50%,${a} 50%)"` : ` style="background:${a}"`;
 }
 
 async function renderPage(env, ctx, id, url) {
@@ -577,43 +702,42 @@ async function renderPage(env, ctx, id, url) {
   const p = await getPage(env, id, data.categories);
   if (!p) return notFound(url);
   const c = data.byId.get(p.category);
-  const g = GROUP_BY_ID.get(c ? c.group : MORE.id);
-  const categoryName = c?.name || p.categoryName || FALLBACK_BY_ID.get(p.category)?.name || '';
+  const g = groupById(data, c ? c.group : MORE.id);
+  const categoryName = c?.name || p.categoryName || '';
   const more = data.pages.filter(x => x.category === p.category && x.id !== p.id).slice(0, 4);
   const facts = FACT_FIELDS.filter(([k]) => p.facts[k]).map(([k, label]) =>
     `<div class="fact fact-${k}"><h3>${esc(label)}</h3><p>${esc(p.facts[k])}</p></div>`).join('');
+  const finds = findsOf({ t: p.name, c: categoryName }, p.record);
   const pageUrl = `${url.origin}/page/${p.id}`;
   const title = pageTitle(p);
-  const heading = title.replace(/\s*coloring page(\s*\+.*)?$/i, '') || title;
+  const h1 = heading(p);
   const sample = p.hasSample ? fileUrl(p, 'sample.webp') : '';
-  const sampleAlt = `Colored example: ${p.altText}`;
+  const description = (p.metaDescription || p.intro || `Free printable ${p.name} coloring page with fun facts for kids.`).slice(0, 160);
   const pinText = [p.pinTitle, p.pinDescription].filter(Boolean).join('. ') || `${p.name} coloring page and facts for kids`;
   const pinLink = 'https://www.pinterest.com/pin/create/button/'
     + `?url=${encodeURIComponent(pageUrl)}`
     + `&media=${encodeURIComponent(url.origin + pinUrl(p))}`
     + `&description=${encodeURIComponent(pinText.slice(0, 500))}`;
+  // everything the PDF, PNG and coloring scripts need
   const pageData = {
-    id: p.id, name: p.name, intro: p.intro,
-    category: categoryName, habitat: c && g.id !== MORE.id ? g.name : '',
-    facts: FACT_FIELDS.filter(([k]) => p.facts[k]).map(([k, label]) => [k, label, p.facts[k]]),
-    site: SITE.name, siteUrl: SITE.domain,
-    age: ageText(p.age), svg: fileUrl(p, 'art.svg'), sample,
+    id: p.id, num: p.num, name: p.name, subject: p.subject, category: categoryName,
+    intro: p.intro, facts: p.facts, colours: p.colours, finds,
+    activity: p.activity, listFromDrawing: Boolean(p.record.checklist?.length),
+    site: SITE.domain, svg: fileUrl(p, 'art.svg'), sample,
   };
-  const sampleCard = sample ? `<figure class="sample" id="sample">
-        <button type="button" class="sample-zoom" aria-haspopup="dialog" aria-label="Enlarge the colored example">
-          <img src="${sample}" alt="${esc(sampleAlt)}" width="600" height="800">
-        </button>
-        <figcaption>Colored example</figcaption>
-      </figure>
-      <dialog class="sample-dlg" id="sample-dlg" aria-label="Colored example">
-        <form method="dialog"><button class="btn" autofocus>✕ Close</button></form>
-        <img src="${sample}" alt="${esc(sampleAlt)}">
-      </dialog>` : '';
+  const colourGuide = p.colours.length ? `<section class="guide">
+        <h2>Color guide</h2>
+        <ul class="swatches">${p.colours.map(col => `<li><span class="dot" aria-hidden="true"${swatch(col.name)}></span><strong>${esc(col.name)}</strong><small>${esc(col.parts)}</small></li>`).join('')}</ul>
+      </section>` : '';
+  const checklist = finds.length ? `<section class="finds">
+        <h2>Can you find these?</h2>
+        <ul>${finds.map(x => `<li><label><input type="checkbox"> <span>${esc(x)}</span></label></li>`).join('')}</ul>
+      </section>` : '';
   const trail = [
     ['Home', '/'],
     [g.name, `/habitat/${g.id}`],
     ...(c ? [[c.name, `/category/${c.id}`]] : []),
-    [p.name, ''],
+    [h1, ''],
   ];
   const theme = p.themeSlug ? `<a class="badge-link" href="/theme/${p.themeSlug}">${themeBadge(p)}</a>` : '';
   const body = `<article class="wrap page">
@@ -621,9 +745,9 @@ async function renderPage(env, ctx, id, url) {
   <div class="page-grid">
     <div class="page-art">
       <div class="art-box" id="art-box">
-        <img src="${imgUrl(p)}" alt="${esc(p.altText)}" width="600" height="800">
+        <img id="art-img" src="${imgUrl(p)}" alt="${esc(p.altText)}" width="600" height="800">
       </div>
-      ${sampleCard}
+      ${sample ? `<button class="btn see" id="see" type="button" aria-pressed="false" data-sample="${sample}" data-alt="${esc(`Colored example: ${p.altText}`)}">See it coloured</button>` : ''}
       <div class="actions">
         <button class="btn primary" id="dl" type="button">⬇️ Download PDF <small>(fact sheet + coloring page)</small></button>
         <button class="btn" id="png" type="button">🖼️ Download PNG</button>
@@ -634,28 +758,30 @@ async function renderPage(env, ctx, id, url) {
       <p class="status" id="status" role="status" aria-live="polite"></p>
     </div>
     <div class="page-facts">
-      <h1>${esc(heading)}</h1>
-      <p class="meta">${esc(categoryName)} ${ageBadge(p)} ${theme}</p>
+      <h1>${esc(h1)}</h1>
+      <p class="meta">${numBadge(p)} ${esc(categoryName)} ${ageBadge(p)} ${theme}</p>
       ${p.intro ? `<p class="lead">${esc(p.intro)}</p>` : ''}
       <div class="facts">${facts}</div>
+      ${colourGuide}
+      ${checklist}
     </div>
   </div>
   ${more.length ? `<section class="more"><h2>More ${esc(categoryName || 'pages')}</h2>${grid(more)}</section>` : ''}
 </article>
 <script type="application/json" id="page-data">${JSON.stringify(pageData).replace(/</g, '\\u003c')}</script>`;
+  const images = [url.origin + imgUrl(p), ...(sample ? [url.origin + sample] : [])];
   return html(layout({
-    title,
-    description: (p.intro || `Free printable ${p.name} coloring page with fun facts for kids.`).slice(0, 160),
-    url, body, image: pinUrl(p), imageAlt: p.altText, canonical: pageUrl,
+    title, description, url, body, image: pinUrl(p), imageAlt: p.altText, canonical: pageUrl,
     jsonLd: {
       '@context': 'https://schema.org',
       '@graph': [
         {
           '@type': 'LearningResource', name: title,
-          description: p.intro, learningResourceType: 'Coloring page',
+          description, learningResourceType: 'Coloring page',
+          ...(p.num ? { identifier: p.num, position: p.num } : {}),
           ...(p.age ? { educationalLevel: ageText(p.age) } : {}),
-          about: { '@type': 'Thing', name: p.subject || p.name },
-          isAccessibleForFree: true, image: url.origin + imgUrl(p), url: pageUrl,
+          about: { '@type': 'Thing', name: p.subject },
+          isAccessibleForFree: true, image: images, url: pageUrl,
         },
         breadcrumbLd(trail, url.origin, pageUrl),
       ],
@@ -697,7 +823,7 @@ p { margin: 2mm 0 0; }
 </head>
 <body>
 <img id="art" src="${src}" alt="${esc(p.altText)}">
-<p>${esc(p.name)} · ${esc(SITE.domain)}</p>
+<p>${p.num ? `Page #${p.num} · ${esc(SITE.domain)}/${p.num}` : `${esc(p.name)} · ${esc(SITE.domain)}`}</p>
 <script>
 const art = document.getElementById('art');
 if (art.complete && art.naturalWidth) window.print();
@@ -707,9 +833,9 @@ else art.addEventListener('load', () => window.print(), { once: true });
 </html>`);
 }
 
-function xml(body, type = 'application/xml') {
+function xml(body, type = 'application/xml', maxAge = 3600) {
   return new Response(`<?xml version="1.0" encoding="UTF-8"?>\n${body}`, {
-    headers: { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'public, max-age=3600' },
+    headers: { 'content-type': `${type}; charset=utf-8`, 'cache-control': `public, max-age=${maxAge}` },
   });
 }
 
@@ -717,10 +843,11 @@ function renderSitemap(index, url) {
   const data = named(index);
   const o = url.origin;
   const counts = countByCategory(data.pages);
+  const groups = [...habitatGroups(data), THEMES, MORE].filter(g => groupContents(data, g.id).pages.length);
   const urls = [
     `${o}/`,
-    ...HABITATS.map(h => `${o}/habitat/${h.id}`),
-    ...(groupContents(data, SEASONAL.id).pages.length ? [`${o}/habitat/${SEASONAL.id}`] : []),
+    `${o}/privacy`,
+    ...groups.map(g => `${o}/habitat/${g.id}`),
     ...data.categories.filter(c => counts.get(c.id)).map(c => `${o}/category/${c.id}`),
     ...themesOf(data.pages).map(([slug]) => `${o}/theme/${slug}`),
   ].map(u => `<url><loc>${esc(u)}</loc></url>`);
@@ -728,44 +855,55 @@ function renderSitemap(index, url) {
     const lm = p.publishedAt ? `<lastmod>${esc(String(p.publishedAt).slice(0, 10))}</lastmod>` : '';
     urls.push(`<url><loc>${esc(`${o}/page/${p.id}`)}</loc>${lm}</url>`);
   }
-  return xml(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join('')}</urlset>`);
+  return xml(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join('')}</urlset>`, 'application/xml', 300);
 }
 
 /* ---------------- Pinterest feeds ---------------- */
 
-// Boards named on published pages. A page is in its board's feed once it has a pin.jpg.
-function boardsOf(pages) {
+// The picture of a pin: pin.jpg, else pin.webp.
+function pinImage(p) {
+  const name = p.hasPinJpg ? 'pin.jpg' : p.hasPin ? 'pin.webp' : '';
+  return name ? { name, type: name.endsWith('.jpg') ? 'image/jpeg' : 'image/webp' } : null;
+}
+
+// A page goes on the board the Studio names, else on the board of its category.
+const boardName = p => p.board || p.categoryName || THEMES.name;
+const pinTitle = p => (p.pinTitle || pageTitle(p)).slice(0, 100);
+const pinDescription = p => (p.pinDescription || p.metaDescription || p.intro || p.altText).slice(0, 500);
+
+function boardsOf(index) {
   const m = new Map();
-  for (const p of pages) {
-    const slug = slugify(p.board);
-    if (!slug) continue;
-    if (!m.has(slug)) m.set(slug, { slug, name: p.board, pages: [] });
-    if (p.hasPinJpg) m.get(slug).pages.push(p);
+  for (const p of named(index).pages) {
+    const slug = slugify(boardName(p));
+    if (!slug || !pinImage(p)) continue;
+    if (!m.has(slug)) m.set(slug, { slug, name: boardName(p), pages: [] });
+    m.get(slug).pages.push(p);
   }
   return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function renderBoards(index, url) {
-  const boards = boardsOf(index.pages).map(b => ({
+  const boards = boardsOf(index).map(b => ({
     name: b.name, slug: b.slug, feed: `${url.origin}/feeds/pinterest/${b.slug}.xml`, pins: b.pages.length,
   }));
   return Response.json({ boards }, { headers: { 'cache-control': 'public, max-age=3600' } });
 }
 
 function renderFeed(index, slug, url) {
-  const board = boardsOf(index.pages).find(b => b.slug === slug);
+  const board = boardsOf(index).find(b => b.slug === slug);
   if (!board) return new Response('Not found', { status: 404 });
   const items = newest(board.pages).slice(0, 200).map(p => {
     const link = `${url.origin}/page/${p.id}`;
-    const image = url.origin + fileUrl(p, 'pin.jpg');
+    const pin = pinImage(p);
+    const image = url.origin + fileUrl(p, pin.name);
     const date = new Date(p.publishedAt);
     return `<item>
-<title>${esc(p.pinTitle || pageTitle(p))}</title>
+<title>${esc(pinTitle(p))}</title>
 <link>${esc(link)}</link>
 <guid isPermaLink="true">${esc(link)}</guid>
-<description>${esc(p.pinDescription || p.intro || p.altText)}</description>
-${p.publishedAt && !isNaN(date) ? `<pubDate>${date.toUTCString()}</pubDate>\n` : ''}<enclosure url="${esc(image)}" length="0" type="image/jpeg"/>
-<media:content url="${esc(image)}" medium="image" type="image/jpeg"/>
+<description>${esc(pinDescription(p))}</description>
+${p.publishedAt && !isNaN(date) ? `<pubDate>${date.toUTCString()}</pubDate>\n` : ''}<enclosure url="${esc(image)}" length="0" type="${pin.type}"/>
+<media:content url="${esc(image)}" medium="image" type="${pin.type}"/>
 </item>`;
   }).join('\n');
   return xml(`<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
@@ -776,6 +914,18 @@ ${p.publishedAt && !isNaN(date) ? `<pubDate>${date.toUTCString()}</pubDate>\n` :
 ${items}
 </channel>
 </rss>`, 'application/rss+xml');
+}
+
+// Pinterest's bulk upload file, one row per page with a pin picture.
+function renderBulkCsv(index, url) {
+  // a leading = + - @ would be read as a formula by spreadsheet programs
+  const cell = v => `"${String(v).replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
+  const rows = newest(named(index).pages).filter(pinImage).map(p => [
+    pinTitle(p), url.origin + fileUrl(p, pinImage(p).name), boardName(p), pinDescription(p), `${url.origin}/page/${p.id}`,
+  ].map(cell).join(','));
+  return new Response(['Title,Media URL,Pinterest board,Description,Link', ...rows].join('\r\n') + '\r\n', {
+    headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="rangoo-pins.csv"', 'cache-control': 'public, max-age=300' },
+  });
 }
 
 function notFoundHtml(url) {
