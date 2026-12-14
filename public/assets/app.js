@@ -708,9 +708,10 @@
     const railQuery = window.matchMedia('(max-width: 767px), (max-height: 500px)');
     const tip = document.createElement('p'); tip.className = 'studio-tip'; tip.setAttribute('role', 'status');
     const TIPS = {
-      fill: 'Pick a color, then tap any space in the picture to fill it. Zoom in for the small ones.',
+      fill: 'Pick a color, then tap any space in the picture to fill it. Use Zoom for the small ones.',
       brush: 'Pick a color and paint with your finger or mouse.',
       eraser: 'Rub over any color to wipe it away.',
+      zoom: 'Pinch or use + and − to zoom, and drag to move. Pick a color or a tool to paint again.',
     };
 
     // Icon and words on bigger screens; icon only on the phone rail (the name stays as aria-label and tooltip).
@@ -778,6 +779,7 @@
       color = hex;
       markColor(own);
       closePops();
+      setZoom(false);
       if (mode === 'eraser') setMode('brush');
     }
     function swatch(name, hex, onTap) {
@@ -815,9 +817,13 @@
     const modes = document.createElement('div'); modes.className = 's-tgrp'; modes.setAttribute('role', 'group'); modes.setAttribute('aria-label', 'Tool');
     const modeBtns = {};
     [['fill', '🪣', 'Fill'], ['brush', '🖌️', 'Brush'], ['eraser', '🩹', 'Eraser']].forEach(([m, icon, label]) => {
-      const b = sbtn(icon, label, 'tool', () => { closePops(); setMode(m); });
+      const b = sbtn(icon, label, 'tool', () => { closePops(); setZoom(false); setMode(m); });
       modes.appendChild(b); modeBtns[m] = b;
     });
+    // Zoom is its own mode: while it is on, fingers only look around and nothing can be painted.
+    let zooming = false;
+    const zoomModeBtn = sbtn('🔍', 'Zoom', 'zoomtool', () => { closePops(); setZoom(!zooming); });
+    modes.appendChild(zoomModeBtn);
 
     const opts = document.createElement('div'); opts.className = 's-opts s-pop';
     const sizes = document.createElement('div'); sizes.className = 's-sizes'; sizes.setAttribute('role', 'group'); sizes.setAttribute('aria-label', 'Brush size');
@@ -844,17 +850,26 @@
     opts.append(sizes, lab);
     makePop(opts, sizeBtn);
 
+    // shows the tool in use; "mode" keeps the paint tool while Zoom is on
     function setMode(m) {
       mode = m;
-      Object.entries(modeBtns).forEach(([k, b]) => b.setAttribute('aria-pressed', String(k === m)));
+      Object.entries(modeBtns).forEach(([k, b]) => b.setAttribute('aria-pressed', String(!zooming && k === m)));
+      zoomModeBtn.setAttribute('aria-pressed', String(zooming));
       opts.hidden = sizeBtn.hidden = m === 'fill';
-      tip.textContent = TIPS[m];
+      tip.textContent = TIPS[zooming ? 'zoom' : m];
+      area.classList.toggle('zooming', zooming);
       if (m !== 'fill' && !brushSpaces) setTimeout(() => { if (stillWanted() && !brushSpaces) brushSpaces = spaceMap(BRUSH_GAP); }, 30); // ready before the first stroke
-      canvas.style.cursor = m === 'fill' ? 'crosshair' : 'none';
-      ring.hidden = m === 'fill';
+      canvas.style.cursor = zooming ? 'grab' : m === 'fill' ? 'crosshair' : 'none';
+      ring.hidden = zooming || m === 'fill';
       ring.classList.toggle('eraser', m === 'eraser');
       ring.classList.remove('show');
       sizeRing();
+    }
+    function setZoom(on) {
+      if (on === zooming) return;
+      endStroke(); activeId = null; tap = null; pinch = null; drag = null; pointers.clear();
+      zooming = on;
+      setMode(mode);
     }
 
     const undoBtn = sbtn('↩️', 'Undo', 'undo', () => {
@@ -871,13 +886,78 @@
     more.appendChild(sbtn('🔄', 'Start again', 'again', () => { closePops(); fill.fill(255); undo.length = 0; undoBtn.disabled = true; render(); }));
     more.appendChild(sbtn('💾', 'Save picture', 'save', () => {
       closePops();
-      canvas.toBlob((blob) => {
-        if (!blob) return;
-        saveBlob(blob, fileName(' - my Rangoo coloring.png'));
-        changed = false;
-      }, 'image/png');
+      saveBlob(exportPicture(), fileName(' - my Rangoo coloring.png'));
+      changed = false;
     }));
+    more.appendChild(sbtn('📤', 'Grown-ups: share this masterpiece', 'share', () => { closePops(); share(); }));
     makePop(more, moreBtn);
+
+    /* ----- saving and sharing: everything happens on this device, nothing is uploaded ----- */
+    const credit = () => `Coloured at ${page.site}` + (page.picture_number ? ` · Rangoo #${page.picture_number}` : '');
+    // The painting with a small line of text in a strip added below it, so the art is never covered.
+    // Made in one go (not with toBlob): phones only open the share sheet straight from the tap.
+    function exportPicture() {
+      const strip = 56, c = document.createElement('canvas'); c.width = W; c.height = H + strip;
+      const x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+      x.drawImage(canvas, 0, 0);
+      x.fillStyle = '#6b6b6b'; x.font = '26px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.fillText(credit(), W / 2, H + strip / 2);
+      const data = atob(c.toDataURL('image/png').split(',')[1]);
+      const bytes = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
+      return new File([bytes], fileName(' - my Rangoo coloring.png'), { type: 'image/png' });
+    }
+    async function share() {
+      const file = exportPicture();
+      const link = `${location.origin}/page/${page.id}`;
+      // The link goes inside the text: given separately, some apps send it and drop the picture.
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: page.name, text: `${credit()}\n${link}` }); changed = false; return; }
+        catch (e) { if (e.name === 'AbortError') return; console.error(e); } // closed the sheet: nothing to do
+      }
+      shareSheet(file, link);
+    }
+    // Where the device cannot share a picture: download it, or send a link to the page. Plain links only.
+    let sheet = null;
+    function closeShare() {
+      if (!sheet) return false;
+      sheet.remove(); sheet = null;
+      (railQuery.matches ? moreBtn : more.querySelector('.share')).focus();
+      return true;
+    }
+    function shareSheet(file, link) {
+      closeShare();
+      const q = encodeURIComponent, words = credit();
+      const pin = document.getElementById('pin'); // the page's own Pinterest link, with its pin image
+      const links = [
+        ['Facebook', `https://www.facebook.com/sharer/sharer.php?u=${q(link)}`],
+        ...(pin ? [['Pinterest', pin.href]] : []),
+        ['WhatsApp', `https://wa.me/?text=${q(words + '\n' + link)}`],
+        ['X', `https://twitter.com/intent/tweet?text=${q(words)}&url=${q(link)}`],
+        ['Email', `mailto:?subject=${q(page.name + ' from Rangoo')}&body=${q(words + '\n' + link)}`],
+      ];
+      sheet = document.createElement('div'); sheet.className = 's-share';
+      const card = document.createElement('div'); card.className = 's-share-card';
+      card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', 'Share this masterpiece');
+      const head = document.createElement('h3'); head.textContent = 'Grown-ups: share this masterpiece';
+      const down = sbtn('💾', 'Download PNG', 'sh-down', () => { saveBlob(file, file.name); changed = false; });
+      const sub = document.createElement('p'); sub.textContent = 'Or send a link to this page:';
+      const row = document.createElement('div'); row.className = 's-share-links';
+      links.forEach(([name, href]) => {
+        const a = document.createElement('a'); a.className = 'sbtn'; a.textContent = name; a.href = href;
+        if (!href.startsWith('mailto:')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+        row.appendChild(a);
+      });
+      const note = document.createElement('p'); note.className = 'small';
+      note.textContent = 'To post on Instagram, download the picture and share it from the Instagram app.';
+      card.append(head, down, sub, row, note, sbtn('', 'Close', 'sh-close', closeShare));
+      sheet.appendChild(card);
+      sheet.addEventListener('click', (e) => { if (e.target === sheet) closeShare(); });
+      host.el.appendChild(sheet);
+      down.focus();
+    }
+    host.closePops = () => closeShare() || closePops(true);
 
     // The colored example: a small floating card in the corner of the picture area.
     let exampleCard = null;
@@ -932,7 +1012,7 @@
     }
     if (window.ResizeObserver) new ResizeObserver(sizeRing).observe(canvas);
     // Mouse and pen show the ring on hover; touch only while painting.
-    const hover = (e) => { if (mode !== 'fill' && e.pointerType !== 'touch') showRing(e); };
+    const hover = (e) => { if (!zooming && mode !== 'fill' && e.pointerType !== 'touch') showRing(e); };
     canvas.addEventListener('pointerenter', hover);
     canvas.addEventListener('pointermove', hover);
     canvas.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') hideRing(); });
@@ -942,16 +1022,16 @@
     const view = { k: 1, x: 0, y: 0 };
     const zoomBar = document.createElement('div'); zoomBar.className = 's-zoom'; zoomBar.setAttribute('role', 'group'); zoomBar.setAttribute('aria-label', 'Zoom');
     const zoomOutBtn = sbtn('−', 'Zoom out', 'zout', () => zoomBy(1 / 1.5), false);
-    const zoomFitBtn = sbtn('⤢', 'See the whole picture', 'zfit', () => { view.k = 1; applyView(); }, false);
     const zoomInBtn = sbtn('+', 'Zoom in', 'zin', () => zoomBy(1.5), false);
-    zoomBar.append(zoomOutBtn, zoomFitBtn, zoomInBtn);
+    const zoomFitBtn = sbtn('', 'Fit', 'zfit', () => { view.k = 1; applyView(); });
+    zoomBar.append(zoomOutBtn, zoomInBtn, zoomFitBtn);
+    const badge = document.createElement('p'); badge.className = 's-badge'; badge.textContent = '🔍 Zoom'; badge.setAttribute('role', 'status');
     function applyView() {
       const w = wrap.clientWidth, h = wrap.clientHeight;
       view.x = Math.min(0, Math.max(w - w * view.k, view.x));   // the picture always covers its frame
       view.y = Math.min(0, Math.max(h - h * view.k, view.y));
       canvas.style.transform = view.k === 1 ? '' : `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
-      zoomOutBtn.disabled = view.k <= 1; zoomInBtn.disabled = view.k >= MAX_ZOOM;
-      zoomBar.classList.toggle('zoomed', view.k > 1);
+      zoomOutBtn.disabled = zoomFitBtn.disabled = view.k <= 1; zoomInBtn.disabled = view.k >= MAX_ZOOM;
       sizeRing();
     }
     // zooms so that the point of the picture under (cx, cy) stays there
@@ -962,56 +1042,65 @@
       applyView();
     }
     function zoomBy(f) { const r = wrap.getBoundingClientRect(); zoomAt(view.k * f, r.left + r.width / 2, r.top + r.height / 2); }
-    // ctrl + wheel is also what a trackpad pinch sends; a plain wheel moves around a zoomed picture
-    wrap.addEventListener('wheel', (e) => {
-      if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoomAt(view.k * Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) * 0.01), e.clientX, e.clientY); }
-      else if (view.k > 1) { e.preventDefault(); view.x -= e.deltaX; view.y -= e.deltaY; applyView(); }
+    // The wheel zooms only in Zoom mode. In paint mode it is left alone, except that a trackpad
+    // pinch (which arrives as ctrl + wheel) does nothing, like a finger pinch.
+    area.addEventListener('wheel', (e) => {
+      const pinching = e.ctrlKey || e.metaKey;
+      if (!zooming) { if (pinching) e.preventDefault(); return; }
+      e.preventDefault();
+      const d = Math.max(-100, Math.min(100, e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY));
+      zoomAt(view.k * Math.exp(-d * (pinching ? 0.01 : 0.002)), e.clientX, e.clientY);
     }, { passive: false });
 
     /* ----- fingers and mouse ----- */
-    const pointers = new Map();   // every finger on the picture
+    const pointers = new Map();   // every finger on the picture area
     let activeId = null;          // the one painting with the brush
-    let tap = null;               // the one that may fill, or drag a zoomed picture
-    let pinch = null;
+    let tap = null;               // the one that will fill when it lifts
+    let drag = null, pinch = null; // Zoom mode: moving and pinching
     const pair = () => {
       const [a, b] = [...pointers.values()];
       return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     };
-    canvas.addEventListener('pointerdown', (e) => {
+    const startDrag = (id) => { const p = pointers.get(id); drag = { id, x: p.x, y: p.y, vx: view.x, vy: view.y }; canvas.style.cursor = 'grabbing'; };
+    area.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target.closest('.s-zoom, .ex-card')) return;
       e.preventDefault();
       if (e.isPrimary) pointers.clear(); // a new touch: forget any finger whose "up" never arrived
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
-      if (pointers.size === 2) {
-        tap = null;
+      try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+      if (pointers.size > 1) {
+        // Two fingers never paint. In paint mode that is all; in Zoom mode they pinch.
+        tap = null; drag = null;
         if (activeId !== null) { cancelStroke(); activeId = null; hideRing(); }
-        const p = pair(), r = wrap.getBoundingClientRect();
-        pinch = { d: p.d, k: view.k, px: (p.x - r.left - view.x) / view.k, py: (p.y - r.top - view.y) / view.k };
+        if (zooming && pointers.size === 2) {
+          const p = pair(), r = wrap.getBoundingClientRect();
+          pinch = { d: p.d, k: view.k, px: (p.x - r.left - view.x) / view.k, py: (p.y - r.top - view.y) / view.k };
+        }
         return;
       }
-      if (pointers.size > 2) return;
-      // Fill happens when the finger lifts, so that a pinch or a drag does not paint.
-      if (mode === 'fill') { tap = { id: e.pointerId, x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; return; }
+      if (zooming) { startDrag(e.pointerId); return; }
+      if (e.target !== canvas) return;
+      // Fill happens when the finger lifts, so that the first finger of a pinch does not fill.
+      if (mode === 'fill') { tap = { id: e.pointerId, x: e.clientX, y: e.clientY }; return; }
       activeId = e.pointerId;
       startStroke(toCanvas(e));
       showRing(e);
       if (stroke && inside) flashRing();
     });
-    canvas.addEventListener('pointermove', (e) => {
+    area.addEventListener('pointermove', (e) => {
       if (!pointers.has(e.pointerId)) return;
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (pinch) {
-        if (pointers.size < 2) return;
-        const p = pair(), r = wrap.getBoundingClientRect();
-        view.k = Math.min(MAX_ZOOM, Math.max(1, pinch.k * p.d / pinch.d));
-        view.x = p.x - r.left - pinch.px * view.k; view.y = p.y - r.top - pinch.py * view.k;
-        applyView();
-        return;
-      }
-      if (tap && e.pointerId === tap.id) {
-        const dx = e.clientX - tap.x, dy = e.clientY - tap.y;
-        if (view.k > 1 && (tap.moved || Math.hypot(dx, dy) > 8)) { tap.moved = true; view.x = tap.vx + dx; view.y = tap.vy + dy; applyView(); }
+      if (zooming) {
+        if (pinch && pointers.size > 1) {
+          const p = pair(), r = wrap.getBoundingClientRect();
+          view.k = Math.min(MAX_ZOOM, Math.max(1, pinch.k * p.d / pinch.d));
+          view.x = p.x - r.left - pinch.px * view.k; view.y = p.y - r.top - pinch.py * view.k;
+          applyView();
+        } else if (drag && e.pointerId === drag.id) {
+          view.x = drag.vx + e.clientX - drag.x; view.y = drag.vy + e.clientY - drag.y;
+          applyView();
+        }
         return;
       }
       if (e.pointerId !== activeId || !stroke) return;
@@ -1021,16 +1110,18 @@
     });
     const stop = (e) => {
       if (!pointers.delete(e.pointerId)) return;
-      if (pointers.size < 2) pinch = null;
       if (tap && e.pointerId === tap.id) {
-        if (e.type === 'pointerup' && !tap.moved) paintAt(tap.x, tap.y);
+        if (e.type === 'pointerup') paintAt(tap.x, tap.y);
         tap = null;
       }
       if (e.pointerId === activeId) { endStroke(); activeId = null; if (e.pointerType === 'touch') hideRing(); }
+      if (!zooming) return;
+      if (drag && e.pointerId === drag.id) { drag = null; canvas.style.cursor = 'grab'; }
+      if (pointers.size < 2 && pinch) { pinch = null; if (pointers.size) startDrag(pointers.keys().next().value); } // the finger left can go on dragging
     };
-    canvas.addEventListener('pointerup', stop);
-    canvas.addEventListener('pointercancel', stop);
-    canvas.addEventListener('lostpointercapture', stop);
+    area.addEventListener('pointerup', stop);
+    area.addEventListener('pointercancel', stop);
+    area.addEventListener('lostpointercapture', stop);
 
     setMode('fill');
     panel.append(modes, sizeBtn, opts, undoBtn, moreBtn, more, tip);
@@ -1041,7 +1132,7 @@
     bigQuery.addEventListener('change', placePalette);
     host.cleanups.push(() => bigQuery.removeEventListener('change', placePalette));
     area.appendChild(wrap);
-    area.appendChild(zoomBar);
+    area.append(zoomBar, badge);
     requestAnimationFrame(() => setTimeout(() => { if (stillWanted()) spaces(); }, 30)); // after the first paint
     if (exampleCard) area.appendChild(exampleCard);
 
@@ -1052,9 +1143,10 @@
       const h = area.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
       if (w < 1 || h < 1) return;
       const k = Math.min(w / W, h / H);
+      const was = parseFloat(canvas.style.width) || 0, ratio = was ? Math.floor(W * k) / was : 1;
       canvas.style.width = Math.floor(W * k) + 'px';
       canvas.style.height = Math.floor(H * k) + 'px';
-      view.k = 1;          // a new size starts with the whole picture
+      view.x *= ratio; view.y *= ratio;   // the zoom level stays through a change of size
       applyView();
     }
     fit();
