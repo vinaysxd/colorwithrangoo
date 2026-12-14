@@ -800,7 +800,7 @@ function factSection(p) {
   const raw = p.record.facts && typeof p.record.facts === 'object' ? p.record.facts : {};
   const type = typeOf(p.record);
   // card lines and the first-person "wow" apply only while the sentence they came from is unchanged
-  const current = (x, of) => (x && str(x.of) === of ? str(x.line ?? x.text) : '');
+  const current = (x, of) => (x && !x.edited && str(x.of) === of ? str(x.line ?? x.text) : '');
   const size = sizeParts(str(raw.size));
   const cards = FACT_CARDS[type].map(([k, icon, label]) => [k, icon, label, current(p.record.cardLines?.[k], str(raw[k])) || (k === 'size' ? size.compare : str(raw[k]))]).filter(c => c[3]);
   const wow = current(p.record.wowFirst, str(raw.wow)) || str(raw.wow);
