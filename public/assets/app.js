@@ -55,7 +55,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   function footText() {
-    if (page.num) return 'Page #' + page.num + ' · ' + page.site + '/' + page.num;
+    if (page.picture_number) return 'Rangoo #' + page.picture_number + ' · ' + page.site + '/' + page.picture_number;
     const subject = page.subject.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
     return [subject, page.category, page.site].filter(Boolean).join(' · ');
   }
@@ -120,7 +120,7 @@
   // A square QR code of the page's short address, drawn as vectors.
   function drawQr(doc, x, y, side) {
     const qr = window.qrcode(0, 'M');
-    qr.addData('https://' + page.site + '/' + page.num);
+    qr.addData('https://' + page.site + '/' + page.picture_number);
     qr.make();
     const n = qr.getModuleCount(), m = side / n;
     doc.setFillColor(0, 0, 0);
@@ -169,7 +169,7 @@
       doc.addPage('a4');
       const QR = 18 * 72 / 25.4, qrX = W - 24 - QR, qrY = H - 14 - QR; // 18 mm, bottom right
       const top = 22, boxW = W - 48;
-      const boxH = page.num ? qrY - 8 - top : H - top - 42; // the art stops above the code
+      const boxH = page.picture_number ? qrY - 8 - top : H - top - 42; // the art stops above the code
       const vb = svg.getAttribute('viewBox').split(/[\s,]+/).map(Number);
       const r = Math.min(boxW / vb[2], boxH / vb[3]), w = vb[2] * r, h = vb[3] * r;
       // svg2pdf reads computed styles, so the SVG must be in the document.
@@ -178,7 +178,14 @@
       sheets.appendChild(node);
       await doc.svg(node, { x: (W - w) / 2, y: top + (boxH - h) / 2, width: w, height: h });
       footer();
-      if (page.num) drawQr(doc, qrX, qrY, QR);
+      if (page.picture_number) drawQr(doc, qrX, qrY, QR);
+      // the sheet count of this PDF, bottom left; not the picture's number
+      const sheetsIn = doc.getNumberOfPages();
+      for (let i = 1; sheetsIn > 1 && i <= sheetsIn; i++) {
+        doc.setPage(i);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(0);
+        doc.text(i + ' / ' + sheetsIn, 24, H - 20);
+      }
       return doc;
     } finally {
       sheets.remove();

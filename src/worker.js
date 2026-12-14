@@ -134,10 +134,10 @@ function normalize(id, d, updatedAt, categoryIds) {
   const name = str(d.name || d.title || d.animal) || titleize(rest);
   const facts = d.facts && typeof d.facts === 'object' ? d.facts : {};
   const theme = str(d.theme).toLowerCase();
-  const num = Number(d.num);
+  const picture = Number(d.picture_number);
   return {
     id,
-    num: Number.isInteger(num) && num > 0 ? num : 0,
+    picture_number: Number.isInteger(picture) && picture > 0 ? picture : 0,
     name,
     category,
     categoryName: str(d.categoryName),
@@ -193,7 +193,7 @@ async function cachedIndex(env, ctx) {
 
   // The stamp is part of the key: any different answer from the Studio means a fresh index.
   const cache = caches.default;
-  const key = new Request(`https://cache.rangoo.internal/index-v6?u=${encodeURIComponent(stamp)}`);
+  const key = new Request(`https://cache.rangoo.internal/index-v7?u=${encodeURIComponent(stamp)}`);
   const hit = await cache.match(key);
   if (hit) {
     const data = await hit.json();
@@ -338,19 +338,25 @@ function themeBadge(p) {
   return `<span class="badge theme"><span aria-hidden="true">${THEME_EMOJI[p.themeSlug] || '🎉'}</span> ${esc(titleize(p.themeSlug))}</span>`;
 }
 
+// a picture's permanent number, always written "Rangoo #42"
+const pictureLabel = n => `${SITE.name} #${n}`;
+// typed with or without leading zeros, "#" or "Rangoo"
+const parsePicture = v => { const m = String(v || '').trim().match(/^(?:rangoo\s*)?#?\s*(\d{1,7})$/i); return m ? Number(m[1]) : 0; };
+
 function numBadge(p) {
-  return p.num ? `<span class="badge num">#${p.num}</span>` : '';
+  return p.picture_number ? `<span class="badge num">${pictureLabel(p.picture_number)}</span>` : '';
 }
 
 function numberForm(id, big) {
   return `<form class="find${big ? ' find-big' : ''}" action="/find" method="get">
-      <label${big ? '' : ' class="sr"'} for="${id}">${big ? 'Find your page' : 'Find your page by number'}</label>
-      <span class="find-row"><input id="${id}" name="n" type="text" inputmode="numeric" pattern="#?[0-9]{1,7}" maxlength="8" required placeholder="${big ? 'Page number, e.g. 42' : 'No. #'}">
+      <label class="sr" for="${id}">Find a picture by its ${SITE.name} number</label>
+      <span class="find-row"><input id="${id}" name="n" type="text" inputmode="numeric" pattern="([Rr]angoo ?)?#? ?[0-9]{1,7}" maxlength="16" required placeholder="${SITE.name} # (e.g. 42)" aria-describedby="${id}-hint">
       <button type="submit">Go</button></span>
+      <span class="find-hint" id="${id}-hint">Type the ${SITE.name} # printed on your sheet (e.g. 42)</span>
     </form>`;
 }
 
-function layout({ title, description, url, body, canonical, image, imageAlt, jsonLd, scripts = '' }) {
+function layout({ title, description, url, body, canonical, image, imageAlt, jsonLd, scripts = '', finder = true }) {
   const fullTitle = !title ? `${SITE.name}: ${SITE.tagline}` : title.includes(SITE.name) ? title : `${title} | ${SITE.name}`;
   const desc = description || SITE.blurb;
   const canon = canonical || url.origin + url.pathname;
@@ -372,7 +378,7 @@ ${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imag
 <meta name="theme-color" content="#2f5d3a">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=18">
+<link rel="stylesheet" href="/assets/style.css?v=19">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body>
@@ -385,7 +391,7 @@ ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(
       <input id="q" name="q" type="search" placeholder="Search: fox, owl, flowers…" value="${esc(url.pathname === '/search' ? url.searchParams.get('q') || '' : '')}">
       <button type="submit" aria-label="Search">🔍</button>
     </form>
-    ${numberForm('num-top')}
+    ${finder ? numberForm('num-top') : ''}
   </div>
 </header>
 <main id="main">
@@ -398,7 +404,7 @@ ${body}
     ${siteLinks()}
   </div>
 </footer>
-<script src="/assets/app.js?v=18" defer></script>
+<script src="/assets/app.js?v=19" defer></script>
 ${scripts}
 </body>
 </html>`;
@@ -525,7 +531,6 @@ function renderHome(index, url) {
   <div class="wrap">
     <h1>${esc(SITE.tagline)}</h1>
     <p>${esc(SITE.blurb)}</p>
-    ${numberForm('num-home', true)}
   </div>
 </section>
 ${december ? themes + habitats : habitats + themes}
@@ -613,16 +618,17 @@ function renderTheme(index, slug, url) {
 function renderSearch(index, url) {
   const data = named(index);
   const q = (url.searchParams.get('q') || '').trim().slice(0, 80);
-  const number = q.match(/^#?(\d{1,7})$/);
-  if (number && data.pages.some(p => p.num === Number(number[1]))) return redirect(`${url.origin}/page/${data.pages.find(p => p.num === Number(number[1])).id}`, 302);
+  const number = parsePicture(q);
+  const numbered = number && data.pages.find(p => p.picture_number === number);
+  if (numbered) return redirect(`${url.origin}/page/${numbered.id}`, 302);
   const words = number ? [] : q.toLowerCase().split(/\s+/).filter(Boolean);
   const results = words.length ? data.pages.filter(p => {
     const group = groupById(data, data.byId.get(p.category)?.group);
     const hay = [p.name, p.seoTitle, p.subject, p.theme, p.intro, p.categoryName, group?.name, ...(p.tags || [])].join(' ').toLowerCase();
     return words.every(w => hay.includes(w));
   }) : [];
-  let found = '<p class="lead">Type an animal, plant, place or page number in the search box.</p>';
-  if (number) found = `<p class="lead">There is no page number ${Number(number[1])} yet. It is coming soon.</p>`;
+  let found = `<p class="lead">Type an animal, plant, place or ${SITE.name} number in the search box.</p>`;
+  if (number) found = `<p class="lead">No picture with that number (${pictureLabel(number)}).</p>`;
   else if (q) found = `<p class="lead">${results.length} page${results.length === 1 ? '' : 's'} found.</p>${grid(results)}`;
   const body = `<section class="wrap">
   <h1>${q ? `Results for “${esc(q)}”` : 'Search'}</h1>
@@ -638,21 +644,22 @@ function redirect(to, status) {
 
 // The number box: /find?n=42 -> /42
 function redirectToNumber(url) {
-  const n = (url.searchParams.get('n') || '').trim().match(/^#?(\d{1,7})$/);
-  return redirect(n ? `${url.origin}/${Number(n[1])}` : `${url.origin}/`, 302);
+  const n = parsePicture(url.searchParams.get('n'));
+  return redirect(n ? `${url.origin}/${n}` : `${url.origin}/`, 302);
 }
 
 // /42, the short address printed on the sheets
 function renderNumber(index, num, url) {
-  const page = index.pages.find(p => p.num === num);
+  const page = num && index.pages.find(p => p.picture_number === num);
   if (page) return redirect(`${url.origin}/page/${page.id}`, 301);
   const body = `<section class="wrap narrow soon-page">
-  <h1>This page is coming soon</h1>
-  <p>Page #${num} isn’t ready yet. We add new pages every week.</p>
+  <h1>No picture with that number</h1>
+  <p>We couldn’t find ${pictureLabel(num)}. Check the number printed on your sheet and try again.</p>
   ${numberForm('num-soon', true)}
   <p><a href="/">See all coloring pages</a></p>
 </section>`;
-  const res = html(layout({ title: `Page #${num} is coming soon`, url, body }), 404);
+  // the box under the message is the only one here, so the header leaves its own out
+  const res = html(layout({ title: 'No picture with that number', url, body, finder: false }), 404);
   res.headers.set('cache-control', 'public, max-age=60');
   return res;
 }
@@ -853,7 +860,7 @@ async function renderPage(env, ctx, id, url) {
     + `&description=${encodeURIComponent(pinText.slice(0, 500))}`;
   // everything the PDF, PNG and coloring scripts need
   const pageData = {
-    id: p.id, num: p.num, name: p.name, subject: p.subject, category: categoryName,
+    id: p.id, picture_number: p.picture_number, name: p.name, subject: p.subject, category: categoryName,
     intro: p.intro, facts: p.facts, colours: p.colours, finds,
     activity: p.activity, listFromDrawing: Boolean(p.record.checklist?.length),
     site: SITE.domain, email: SITE.email, svg: fileUrl(p, 'art.svg'), sample,
@@ -901,7 +908,7 @@ async function renderPage(env, ctx, id, url) {
         {
           '@type': 'LearningResource', name: title,
           description, learningResourceType: 'Coloring page',
-          ...(p.num ? { identifier: p.num, position: p.num } : {}),
+          ...(p.picture_number ? { identifier: pictureLabel(p.picture_number) } : {}),
           about: { '@type': 'Thing', name: p.subject },
           isAccessibleForFree: true, image: images, url: pageUrl,
         },
@@ -949,7 +956,7 @@ p small { font-size: 8pt; }
 </head>
 <body>
 <img id="art" src="${src}" alt="${esc(p.altText)}">
-<p>${p.num ? `Page #${p.num} · ${esc(SITE.domain)}/${p.num}` : `${esc(p.name)} · ${esc(SITE.domain)}`} <small>· Questions? ${esc(SITE.email)}</small></p>
+<p>${p.picture_number ? `${pictureLabel(p.picture_number)} · ${esc(SITE.domain)}/${p.picture_number}` : `${esc(p.name)} · ${esc(SITE.domain)}`} <small>· Questions? ${esc(SITE.email)}</small></p>
 ${siteLinks()}
 <script>
 const art = document.getElementById('art');
