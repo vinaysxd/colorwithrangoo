@@ -42,7 +42,8 @@ export default {
       if ((m = path.match(/^\/(\d{1,7})$/))) return renderNumber(await getIndex(env, ctx), Number(m[1]), url);
       if ((m = path.match(/^\/habitat\/([a-z0-9-]+)$/))) return renderGroup(await getIndex(env, ctx), m[1], url);
       if ((m = path.match(/^\/category\/([a-z0-9-]+)$/))) return renderCategory(await getIndex(env, ctx), m[1], url);
-      if ((m = path.match(/^\/theme\/([a-z0-9-]+)$/))) return renderTheme(await getIndex(env, ctx), m[1], url);
+      // a season is listed once, as a category: old theme addresses lead there
+      if ((m = path.match(/^\/theme\/([a-z0-9-]+)$/))) return Response.redirect(`${url.origin}/category/${m[1]}${url.search}`, 301);
       if ((m = path.match(/^\/page\/([a-z0-9-]+)(\/print)?$/))) {
         return m[2] ? await renderPrint(env, ctx, m[1], url) : await renderPage(env, ctx, m[1], url);
       }
@@ -447,17 +448,28 @@ function breadcrumbLd(items, origin, pageUrl) {
 
 // Pages with the category name the Studio uses now.
 function named(data) {
-  const byId = new Map(data.categories.map(c => [c.id, c]));
+  // A theme (season) is listed like a category. One with no Studio category of its name gets a
+  // stand-in, so /category/<theme> always exists.
+  const categories = [...data.categories];
+  for (const p of data.pages) {
+    if (p.themeSlug && !categories.some(c => c.id === p.themeSlug)) {
+      categories.push({ id: p.themeSlug, name: titleize(p.themeSlug), blurb: '', group: THEMES.id, groupName: THEMES.name, order: 0 });
+    }
+  }
+  const byId = new Map(categories.map(c => [c.id, c]));
   const pages = data.pages.map(p => {
     const c = byId.get(p.category);
     return { ...p, categoryName: c?.name || p.categoryName || (p.category === MORE.id ? '' : titleize(p.category)) };
   });
-  return { pages, categories: data.categories, byId };
+  return { pages, categories, byId };
 }
+
+// A page is listed under its category and, when it has a theme, under that too.
+const listedIn = (p, id) => p.category === id || p.themeSlug === id;
 
 function countByCategory(pages) {
   const m = new Map();
-  for (const p of pages) m.set(p.category, (m.get(p.category) || 0) + 1);
+  for (const p of pages) for (const id of new Set([p.category, p.themeSlug])) if (id) m.set(id, (m.get(id) || 0) + 1);
   return m;
 }
 
@@ -467,38 +479,20 @@ function newest(pages) {
   return [...pages].sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)));
 }
 
-// Themes that have published pages, biggest first.
-function themesOf(pages) {
-  const m = new Map();
-  for (const p of pages) if (p.themeSlug) m.set(p.themeSlug, (m.get(p.themeSlug) || 0) + 1);
-  return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-}
-
-// What a group holds: its categories, and for Themes / More the pages that reach it another way.
+// What a group holds: its categories and the pages listed in them.
 function groupContents(data, id) {
-  const cats = data.categories.filter(c => c.group === id && data.pages.some(p => p.category === c.id));
-  const inCats = new Set(cats.map(c => c.id));
+  const cats = data.categories.filter(c => c.group === id && data.pages.some(p => listedIn(p, c.id)));
   // More also lists pages whose category is hidden or deleted.
   const loose = id === MORE.id ? data.pages.filter(p => !data.byId.has(p.category)) : [];
-  const themes = id === THEMES.id ? themesOf(data.pages) : [];
-  const pages = data.pages.filter(p => inCats.has(p.category) || loose.includes(p) || (id === THEMES.id && p.themeSlug));
-  // A category that only repeats a theme (Christmas and christmas) gets one tile, the theme's.
-  const repeats = c => themes.some(([slug]) => slug === slugify(c.name) && data.pages.every(p => p.category !== c.id || p.themeSlug === slug));
-  return { cats: cats.filter(c => !repeats(c)), loose, themes, pages };
+  const pages = data.pages.filter(p => cats.some(c => listedIn(p, c.id)) || loose.includes(p));
+  return { cats, loose, pages };
 }
 
 function categoryTile(c, n) {
-  return `<a class="tile${n ? '' : ' soon'}" href="/category/${c.id}">
+  return `<a class="tile${n ? '' : ' soon'}" href="/category/${c.id}">${THEME_EMOJI[c.id] ? `
+      <span class="tile-e" aria-hidden="true">${THEME_EMOJI[c.id]}</span>` : ''}
       <span class="tile-t">${esc(c.name)}</span>
       <span class="tile-b">${esc(c.blurb)}</span>
-      <span class="tile-m">${countText(n)}</span>
-    </a>`;
-}
-
-function themeTile([slug, n]) {
-  return `<a class="tile" href="/theme/${slug}">
-      <span class="tile-e" aria-hidden="true">${THEME_EMOJI[slug] || '🎉'}</span>
-      <span class="tile-t">${esc(titleize(slug))}</span>
       <span class="tile-m">${countText(n)}</span>
     </a>`;
 }
@@ -523,7 +517,7 @@ function renderHome(index, url) {
   const themes = t.pages.length ? `<section class="wrap">
   <h2><a href="/habitat/${THEMES.id}">${THEMES.emoji} ${esc(THEMES.name)}</a></h2>
   <p class="lead">${esc(THEMES.blurb)}</p>
-  <div class="tiles">${t.themes.map(themeTile).join('')}${t.cats.map(c => categoryTile(c, counts.get(c.id) || 0)).join('')}</div>
+  <div class="tiles">${t.cats.map(c => categoryTile(c, counts.get(c.id) || 0)).join('')}</div>
 </section>` : '';
   const december = new Date().getUTCMonth() === 11;
   const body = `
@@ -549,8 +543,8 @@ function renderGroup(index, id, url) {
   const g = groupById(data, id);
   if (!g) return notFound(url);
   const counts = countByCategory(data.pages);
-  const { cats, loose, themes, pages } = groupContents(data, id);
-  const tiles = themes.map(themeTile).join('') + cats.map(c => categoryTile(c, counts.get(c.id) || 0)).join('');
+  const { cats, loose, pages } = groupContents(data, id);
+  const tiles = cats.map(c => categoryTile(c, counts.get(c.id) || 0)).join('');
   const trail = [['Home', '/'], [g.name, '']];
   const body = `<section class="wrap">
   ${crumbs(trail)}
@@ -577,41 +571,23 @@ function renderCategory(index, id, url) {
     if (data.pages.some(p => p.category === id)) return Response.redirect(`${url.origin}/habitat/${MORE.id}`, 302);
     return notFound(url);
   }
-  const inCategory = data.pages.filter(p => p.category === id);
+  const inCategory = data.pages.filter(p => listedIn(p, id));
   if (!inCategory.length) return notFound(url);
   const g = groupById(data, c.group);
+  const season = c.group === THEMES.id;
+  const lead = c.blurb || (season ? `Free ${c.name} coloring pages, each with fun facts.` : '');
   const trail = [['Home', '/'], [g.name, `/habitat/${g.id}`], [c.name, '']];
   const body = `<section class="wrap">
   ${crumbs(trail)}
-  <h1>${esc(c.name)}</h1>
-  <p class="lead">${esc(c.blurb)}</p>
+  <h1>${THEME_EMOJI[id] ? `${THEME_EMOJI[id]} ` : ''}${esc(c.name)} coloring pages</h1>
+  <p class="lead">${esc(lead)}</p>
   ${grid(inCategory)}
 </section>`;
   return html(layout({
     title: `${c.name} coloring pages`,
-    description: `Free printable ${c.name.toLowerCase()} coloring pages, each with an easy-to-read fact sheet. ${c.blurb}`,
+    description: `Free printable ${season ? c.name : c.name.toLowerCase()} coloring pages, each with an easy-to-read fact sheet. ${c.blurb}`.trim(),
     url, body, canonical: `${url.origin}/category/${id}`,
     jsonLd: { '@context': 'https://schema.org', '@graph': [breadcrumbLd(trail, url.origin, `${url.origin}/category/${id}`)] },
-  }));
-}
-
-function renderTheme(index, slug, url) {
-  const data = named(index);
-  const all = data.pages.filter(p => p.themeSlug === slug);
-  if (!all.length) return notFound(url);
-  const name = titleize(slug);
-  const trail = [['Home', '/'], [THEMES.name, `/habitat/${THEMES.id}`], [name, '']];
-  const body = `<section class="wrap">
-  ${crumbs(trail)}
-  <h1>${THEME_EMOJI[slug] || '🎉'} ${esc(name)} coloring pages</h1>
-  <p class="lead">Free ${esc(name)} coloring pages, each with fun facts.</p>
-  ${grid(all)}
-</section>`;
-  return html(layout({
-    title: `${name} coloring pages`,
-    description: `Free printable ${name} coloring pages with fun facts.`,
-    url, body, canonical: `${url.origin}/theme/${slug}`,
-    jsonLd: { '@context': 'https://schema.org', '@graph': [breadcrumbLd(trail, url.origin, `${url.origin}/theme/${slug}`)] },
   }));
 }
 
@@ -872,7 +848,7 @@ async function renderPage(env, ctx, id, url) {
     ...(c ? [[c.name, `/category/${c.id}`]] : []),
     [h1, ''],
   ];
-  const theme = p.themeSlug ? `<a class="badge-link" href="/theme/${p.themeSlug}">${themeBadge(p)}</a>` : '';
+  const theme = p.themeSlug ? `<a class="badge-link" href="/category/${p.themeSlug}">${themeBadge(p)}</a>` : '';
   const body = `<div class="tinted"${tintStyle(p, g.id)}><article class="wrap page">
   ${crumbs(trail)}
   <div class="page-grid">
@@ -989,7 +965,6 @@ function renderSitemap(index, url) {
     ...Object.keys(TEXT_PAGES).map(path => `${o}${path}`),
     ...groups.map(g => `${o}/habitat/${g.id}`),
     ...data.categories.filter(c => counts.get(c.id)).map(c => `${o}/category/${c.id}`),
-    ...themesOf(data.pages).map(([slug]) => `${o}/theme/${slug}`),
   ].map(u => `<url><loc>${esc(u)}</loc></url>`);
   for (const p of data.pages) {
     const lm = p.publishedAt ? `<lastmod>${esc(String(p.publishedAt).slice(0, 10))}</lastmod>` : '';
