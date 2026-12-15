@@ -884,80 +884,7 @@
     const moreBtn = sbtn('⋯', 'More', 'morebtn', null, false);
     const more = document.createElement('div'); more.className = 's-more s-pop';
     more.appendChild(sbtn('🔄', 'Start again', 'again', () => { closePops(); fill.fill(255); undo.length = 0; undoBtn.disabled = true; render(); }));
-    more.appendChild(sbtn('💾', 'Save picture', 'save', () => {
-      closePops();
-      saveBlob(exportPicture(), fileName(' - my Rangoo coloring.png'));
-      changed = false;
-    }));
-    more.appendChild(sbtn('📤', 'Grown-ups: share this masterpiece', 'share', () => { closePops(); share(); }));
     makePop(more, moreBtn);
-
-    /* ----- saving and sharing: everything happens on this device, nothing is uploaded ----- */
-    const credit = () => `Coloured at ${page.site}` + (page.picture_number ? ` · Rangoo #${page.picture_number}` : '');
-    // The painting with a small line of text in a strip added below it, so the art is never covered.
-    // Made in one go (not with toBlob): phones only open the share sheet straight from the tap.
-    function exportPicture() {
-      const strip = 56, c = document.createElement('canvas'); c.width = W; c.height = H + strip;
-      const x = c.getContext('2d');
-      x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
-      x.drawImage(canvas, 0, 0);
-      x.fillStyle = '#6b6b6b'; x.font = '26px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
-      x.fillText(credit(), W / 2, H + strip / 2);
-      const data = atob(c.toDataURL('image/png').split(',')[1]);
-      const bytes = new Uint8Array(data.length);
-      for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
-      return new File([bytes], fileName(' - my Rangoo coloring.png'), { type: 'image/png' });
-    }
-    async function share() {
-      const file = exportPicture();
-      const link = `${location.origin}/page/${page.id}`;
-      // The link goes inside the text: given separately, some apps send it and drop the picture.
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        try { await navigator.share({ files: [file], title: page.name, text: `${credit()}\n${link}` }); changed = false; return; }
-        catch (e) { if (e.name === 'AbortError') return; console.error(e); } // closed the sheet: nothing to do
-      }
-      shareSheet(file, link);
-    }
-    // Where the device cannot share a picture: download it, or send a link to the page. Plain links only.
-    let sheet = null;
-    function closeShare() {
-      if (!sheet) return false;
-      sheet.remove(); sheet = null;
-      (railQuery.matches ? moreBtn : more.querySelector('.share')).focus();
-      return true;
-    }
-    function shareSheet(file, link) {
-      closeShare();
-      const q = encodeURIComponent, words = credit();
-      const pin = document.getElementById('pin'); // the page's own Pinterest link, with its pin image
-      const links = [
-        ['Facebook', `https://www.facebook.com/sharer/sharer.php?u=${q(link)}`],
-        ...(pin ? [['Pinterest', pin.href]] : []),
-        ['WhatsApp', `https://wa.me/?text=${q(words + '\n' + link)}`],
-        ['X', `https://twitter.com/intent/tweet?text=${q(words)}&url=${q(link)}`],
-        ['Email', `mailto:?subject=${q(page.name + ' from Rangoo')}&body=${q(words + '\n' + link)}`],
-      ];
-      sheet = document.createElement('div'); sheet.className = 's-share';
-      const card = document.createElement('div'); card.className = 's-share-card';
-      card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', 'Share this masterpiece');
-      const head = document.createElement('h3'); head.textContent = 'Grown-ups: share this masterpiece';
-      const down = sbtn('💾', 'Download PNG', 'sh-down', () => { saveBlob(file, file.name); changed = false; });
-      const sub = document.createElement('p'); sub.textContent = 'Or send a link to this page:';
-      const row = document.createElement('div'); row.className = 's-share-links';
-      links.forEach(([name, href]) => {
-        const a = document.createElement('a'); a.className = 'sbtn'; a.textContent = name; a.href = href;
-        if (!href.startsWith('mailto:')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
-        row.appendChild(a);
-      });
-      const note = document.createElement('p'); note.className = 'small';
-      note.textContent = 'To post on Instagram, download the picture and share it from the Instagram app.';
-      card.append(head, down, sub, row, note, sbtn('', 'Close', 'sh-close', closeShare));
-      sheet.appendChild(card);
-      sheet.addEventListener('click', (e) => { if (e.target === sheet) closeShare(); });
-      host.el.appendChild(sheet);
-      down.focus();
-    }
-    host.closePops = () => closeShare() || closePops(true);
 
     // The colored example: a small floating card in the corner of the picture area.
     let exampleCard = null;
@@ -979,6 +906,98 @@
       im.addEventListener('error', () => { exBtn.remove(); card.remove(); });
       more.appendChild(exBtn);
     }
+    /* ----- downloading and sharing: everything happens on this device, nothing is uploaded ----- */
+    const number = page.picture_number;
+    const credit = () => `Coloured at ${page.site}` + (number ? ` \u00b7 Rangoo #${number}` : '');
+    const exportName = () => ['rangoo', number, page.name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''), 'coloured'].filter(Boolean).join('-') + '.png';
+
+    // The picture people keep: the painting, a very faint address in its bottom right corner, and a
+    // white strip added underneath (so nothing covers the colouring) with the logo and the number.
+    function brandedPicture() {
+      const scale = Math.max(1, 1600 / Math.max(W, H));   // at least 1600 px on the long side
+      const w = Math.round(W * scale), h = Math.round(H * scale), strip = Math.round(h * 0.075);
+      const c = document.createElement('canvas'); c.width = w; c.height = h + strip;
+      const x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+      x.drawImage(canvas, 0, 0, w, h);
+
+      // the faint mark: dark letters on a light corner, light letters on a dark one
+      const small = Math.round(w * 0.018);
+      x.font = `600 ${small}px Poppins, system-ui, sans-serif`;
+      const wide = Math.ceil(x.measureText(page.site).width), left = w - small - wide, base = h - small;
+      const under = x.getImageData(left, base - small, wide, small).data;
+      let light = 0;
+      for (let i = 0; i < under.length; i += 4) light += under[i] * 0.299 + under[i + 1] * 0.587 + under[i + 2] * 0.114;
+      x.globalAlpha = 0.13; x.fillStyle = light / (under.length / 4) < 128 ? '#fff' : '#000';
+      x.fillText(page.site, left, base);
+      x.globalAlpha = 1;
+
+      // the strip: logo on the left, address in the middle, number on the right
+      const mid = h + strip / 2, pad = Math.round(w * 0.025), icon = Math.round(strip * 0.52);
+      x.save();
+      x.translate(pad, mid - icon / 2); x.scale(icon / 64, icon / 64);   // the site's icon (favicon.svg)
+      x.fillStyle = '#2f5d3a'; x.fill(new Path2D('M14 0h36a14 14 0 0 1 14 14v36a14 14 0 0 1-14 14H14A14 14 0 0 1 0 50V14A14 14 0 0 1 14 0z'));
+      x.fillStyle = '#f2a73b'; x.fill(new Path2D('M18 46 40 14l8 6-22 32-9 3z'));
+      x.fillStyle = '#fff3d6'; x.fill(new Path2D('m17 55 1-9 8 6z'));
+      x.restore();
+      x.textBaseline = 'middle'; x.fillStyle = '#2f5d3a';
+      x.font = `${Math.round(strip * 0.3)}px "Archivo Black", Poppins, sans-serif`;
+      const nameAt = pad + icon + Math.round(strip * 0.14);
+      x.fillText('Rangoo', nameAt, mid);
+      const leftEnd = nameAt + x.measureText('Rangoo').width;
+      let rightWide = 0;
+      if (number) {
+        x.font = `700 ${Math.round(strip * 0.26)}px Poppins, system-ui, sans-serif`; x.textAlign = 'right';
+        x.fillText(`Rangoo #${number}`, w - pad, mid);
+        rightWide = x.measureText(`Rangoo #${number}`).width + pad;
+      }
+      const line = `Coloured at ${page.site}`, room = w - 2 * (Math.max(leftEnd, rightWide) + pad);
+      let size = Math.round(strip * 0.24);
+      do { x.font = `${size}px Poppins, system-ui, sans-serif`; } while (x.measureText(line).width > room && --size > 10);
+      x.textAlign = 'center'; x.fillStyle = '#555';
+      x.fillText(line, w / 2, mid);
+
+      // made in one go (not with toBlob): phones only open the share sheet straight from the tap
+      const data = atob(c.toDataURL('image/png').split(',')[1]);
+      const bytes = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
+      return new File([bytes], exportName(), { type: 'image/png' });
+    }
+    function download(file = brandedPicture()) { saveBlob(file, file.name); changed = false; }
+    async function share() {
+      const file = brandedPicture();
+      // The link goes inside the text: given separately, some apps send it and drop the picture.
+      try { await navigator.share({ files: [file], title: page.name, text: `${credit()}\n${location.origin}/page/${page.id}` }); changed = false; }
+      catch (e) { if (e.name !== 'AbortError') { console.error(e); download(file); } } // closing the sheet does nothing
+    }
+
+    // The area itself. A computer downloads and gets links to the websites; a phone or tablet
+    // shares the picture, or downloads it where sharing files is not possible.
+    const computer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    const sharesFiles = !computer && !!(navigator.canShare && navigator.canShare({ files: [new File([new Uint8Array(1)], 'a.png', { type: 'image/png' })] }));
+    const para = (cls, words) => { const e = document.createElement('p'); e.className = cls; e.textContent = words; return e; };
+    const saveBox = document.createElement('div'); saveBox.className = 's-save'; saveBox.setAttribute('role', 'group'); saveBox.setAttribute('aria-label', 'Save or share');
+    saveBox.append(sharesFiles
+      ? sbtn('📤', 'Share', 'share main', () => { closePops(); share(); })
+      : sbtn('💾', 'Download picture', 'save main', () => { closePops(); download(); }));
+    if (computer) {
+      // plain links to the websites themselves (web.whatsapp.com, not wa.me): no app is opened
+      const q = encodeURIComponent, link = `${location.origin}/page/${page.id}`;
+      const pin = document.getElementById('pin'); // the page's own Pinterest link, with its pin image
+      const row = document.createElement('div'); row.className = 's-links';
+      [['Facebook', `https://www.facebook.com/sharer/sharer.php?u=${q(link)}`],
+        ...(pin ? [['Pinterest', pin.href]] : []),
+        ['X', `https://x.com/intent/tweet?text=${q(credit())}&url=${q(link)}`],
+        ['WhatsApp', `https://web.whatsapp.com/send?text=${q(credit() + '\n' + link)}`],
+      ].forEach(([name, href]) => {
+        const a = document.createElement('a'); a.className = 'sbtn'; a.textContent = name; a.href = href;
+        a.target = '_blank'; a.rel = 'noopener noreferrer'; a.setAttribute('aria-label', `Share this page on ${name} (new tab)`);
+        row.appendChild(a);
+      });
+      saveBox.append(para('s-save-sub', 'Share this page'), row, para('s-save-note', 'To post your picture on Instagram or Facebook, download it and upload it there.'));
+    }
+    more.appendChild(saveBox);
+
     const wrap = document.createElement('div'); wrap.className = 'canvas-wrap'; wrap.appendChild(canvas);
 
     /* ----- circle cursor for brush and eraser ----- */

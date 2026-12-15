@@ -378,7 +378,7 @@ ${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imag
 <meta name="theme-color" content="#2f5d3a">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=22">
+<link rel="stylesheet" href="/assets/style.css?v=23">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body>
@@ -404,7 +404,7 @@ ${body}
     ${siteLinks()}
   </div>
 </footer>
-<script src="/assets/app.js?v=22" defer></script>
+<script src="/assets/app.js?v=23" defer></script>
 ${scripts}
 </body>
 </html>`;
@@ -745,11 +745,11 @@ function renderPrivacy(url) {
   <p>Cloudflare hosts and protects this site. To do that, it processes technical details your browser sends, such as your IP address, browser type, and the pages and searches you request. Cloudflare may process this outside Australia.</p>
   <h2>Coloring on screen</h2>
   <p>Your coloring stays on your device and is never sent to us. The coloring tool saves nothing in your browser’s storage.</p>
-  <p>If you share or download your picture, it goes straight from your device to the app you choose. We never receive it.</p>
+  <p>If you download or share your picture, it goes straight from your device to the app or site you choose. We never receive it.</p>
   <h2>If you email us</h2>
   <p>We receive your email address and message and use them only to reply. Our email is provided by Zoho, which may store it outside Australia. Emails from children, or with a child’s details, are deleted once we have replied. Other emails are deleted after 12 months, or sooner if you ask.</p>
   <h2>Pinterest and sharing links</h2>
-  <p>“Save to Pinterest” and the Facebook, Pinterest, WhatsApp, X and email sharing links are plain links. Those services receive nothing from us unless you tap one, and then each has its own privacy policy.</p>
+  <p>“Save to Pinterest” and the Facebook, Pinterest, X and WhatsApp sharing links are plain links. Those services receive nothing from us unless you tap one, and then each has its own privacy policy.</p>
   <h2>Your choices</h2>
   <p>You can ask to see, correct or delete any information we hold about you or your child. Email ${mail()} and we’ll reply within 15 days.</p>
   <h2>Changes</h2>
