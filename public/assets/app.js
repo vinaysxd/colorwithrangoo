@@ -2,8 +2,9 @@
 (function () {
   'use strict';
   const dataEl = document.getElementById('page-data');
-  if (!dataEl) return;
-  const page = JSON.parse(dataEl.textContent);
+  const packEl = document.getElementById('pack-data'); // a collection page: "Download all as one PDF"
+  if (!dataEl && !packEl) return;
+  let page = dataEl ? JSON.parse(dataEl.textContent) : null; // the page being drawn (the collection button steps through many)
   const statusEl = document.getElementById('status');
   const say = (msg) => { if (statusEl) statusEl.textContent = msg || ''; };
 
@@ -149,7 +150,8 @@
     }
   }
 
-  async function buildPdf() {
+  // into: an open jsPDF to add this picture's two sheets to (the collection PDF), else a new one
+  async function buildPdf(into) {
     await Promise.all(['/vendor/jspdf.umd.min.js', '/vendor/html2canvas.min.js', '/vendor/qrcode.min.js'].map(loadScript));
     await loadScript('/vendor/svg2pdf.umd.min.js'); // needs jsPDF
     const { svg } = parseSvg(await getSvgText(page.svg));
@@ -161,8 +163,10 @@
       await sheetFonts();
       const fact = sheets.querySelector('.pg');
       fitFact(fact);
-      const doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4', compress: true });
-      doc.setProperties({ title: page.name + ' coloring page and facts', creator: 'Rangoo', subject: 'Coloring page' });
+      const doc = into || new window.jspdf.jsPDF({ unit: 'pt', format: 'a4', compress: true });
+      const first = into ? doc.getNumberOfPages() + 1 : 1; // this picture's first sheet
+      if (into) doc.addPage('a4');
+      else doc.setProperties({ title: page.name + ' coloring page and facts', creator: 'Rangoo', subject: 'Coloring page' });
       const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
       // the site address, then the email in smaller type, centered as one line
       const footer = () => {
@@ -196,12 +200,12 @@
       if (page.picture_number) drawQr(doc, qrX, qrY, QR);
       // the sheet count of this PDF, bottom left; not the picture's number
       const sheetsIn = doc.getNumberOfPages();
-      for (let i = 1; i <= sheetsIn; i++) {
+      for (let i = first; i <= sheetsIn; i++) {
         doc.setPage(i);
         drawNumberBox(doc);
-        if (sheetsIn < 2) continue;
+        if (sheetsIn - first < 1) continue;
         doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(0);
-        doc.text(i + ' / ' + sheetsIn, 24, H - 20);
+        doc.text((i - first + 1) + ' / ' + (sheetsIn - first + 1), 24, H - 20);
       }
       return doc;
     } finally {
@@ -212,11 +216,47 @@
   // Characters a file name cannot hold are dropped.
   const fileName = (end) => page.name.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() + end;
 
-  // "For grown-ups" starts open beside the picture and closed under it. Its button makes the same PDF.
+  // "For grown-ups" starts open beside the picture and closed under it.
   const grown = document.getElementById('grown');
   if (grown && window.matchMedia('(min-width: 821px)').matches) grown.open = true;
-  const dlGrown = document.getElementById('dl-grown');
-  if (dlGrown) { dlGrown.hidden = false; dlGrown.addEventListener('click', () => document.getElementById('dl').click()); }
+  // the bar under a phone's screen makes the same PDF
+  const dlBar = document.getElementById('dl-bar');
+  if (dlBar) dlBar.addEventListener('click', () => document.getElementById('dl').click());
+
+  /* ---------- a collection: every page in one PDF (the first 30) ---------- */
+  const dlAll = document.getElementById('dl-all');
+  if (dlAll && packEl) {
+    const pack = JSON.parse(packEl.textContent);
+    dlAll.hidden = false;
+    dlAll.addEventListener('click', async () => {
+      dlAll.disabled = true;
+      let doc = null, done = 0, skipped = 0;
+      try {
+        for (let i = 0; i < pack.pages.length; i++) {
+          say('Making page ' + (i + 1) + ' of ' + pack.pages.length + '…');
+          try {
+            const res = await fetch('/page/' + pack.pages[i]);
+            if (!res.ok) throw new Error('page ' + pack.pages[i] + ': ' + res.status);
+            const el = new DOMParser().parseFromString(await res.text(), 'text/html').getElementById('page-data');
+            if (!el) throw new Error('no data for ' + pack.pages[i]);
+            page = JSON.parse(el.textContent);
+            // a picture that fails is left out; buildPdf only adds sheets once its art has loaded
+            doc = await buildPdf(doc);
+            done++;
+          } catch (e) { console.error(e); skipped++; }
+        }
+        if (!doc) throw new Error('no pages');
+        doc.setProperties({ title: pack.name + ' coloring pages', creator: 'Rangoo', subject: 'Coloring pages' });
+        doc.save(pack.name.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() + ' - Rangoo coloring pages.pdf');
+        say('Your PDF is downloading: ' + done + ' picture' + (done === 1 ? '' : 's') + ', each with its fact sheet.' + (skipped ? ' ' + skipped + ' could not be added.' : ''));
+      } catch (e) {
+        console.error(e);
+        say('Sorry, the PDF could not be made on this device. Please try again, or try another browser.');
+      } finally {
+        dlAll.disabled = false;
+      }
+    });
+  }
 
   const dl = document.getElementById('dl');
   if (dl) dl.addEventListener('click', async () => {
@@ -1184,16 +1224,20 @@
   const art = document.getElementById('art-img');
   if (see && art) {
     const outline = { src: art.getAttribute('src'), alt: art.alt };
+    const [bOut, bCol] = see.querySelectorAll('button');
+    let colored = false;
     const show = (on) => {
-      see.setAttribute('aria-pressed', String(on));
-      see.textContent = on ? 'See the outline' : 'See it colored';
+      colored = on;
+      bOut.setAttribute('aria-pressed', String(!on));
+      bCol.setAttribute('aria-pressed', String(on));
       art.src = on ? see.dataset.sample : outline.src;
       art.alt = on ? see.dataset.alt : outline.alt;
     };
-    see.addEventListener('click', () => show(see.getAttribute('aria-pressed') !== 'true'));
-    // Hide the button rather than show a broken picture.
+    bOut.addEventListener('click', () => show(false));
+    bCol.addEventListener('click', () => show(true));
+    // Hide the switch rather than show a broken picture.
     art.addEventListener('error', () => {
-      if (see.getAttribute('aria-pressed') !== 'true') return;
+      if (!colored) return;
       show(false);
       see.hidden = true;
     });

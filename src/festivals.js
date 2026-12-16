@@ -26,3 +26,14 @@ export function comingSoon(festivals, now = new Date()) {
     return ahead <= 42 && ahead >= -3;
   }));
 }
+
+// The next start date (a Date, UTC midnight) of any of these festivals within the coming 8 weeks, or null.
+export function nextDate(festivals, now = new Date(), weeks = 8) {
+  let best = null;
+  for (const f of [].concat(festivals || [])) for (const d of DATES[f] || []) {
+    const t = Date.parse(d + 'T00:00:00Z');
+    const ahead = (t - Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) / DAY;
+    if (ahead >= 0 && ahead <= weeks * 7 && (!best || t < best)) best = t;
+  }
+  return best === null ? null : new Date(best);
+}
