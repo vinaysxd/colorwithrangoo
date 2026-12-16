@@ -892,7 +892,7 @@
       const card = exampleCard = document.createElement('figure'); card.className = 'ex-card'; card.hidden = true;
       const zoom = document.createElement('button'); zoom.type = 'button'; zoom.className = 'ex-zoom';
       zoom.setAttribute('aria-label', 'Make the example bigger or smaller'); zoom.setAttribute('aria-pressed', 'false');
-      const im = new Image(); im.alt = 'Colored example of ' + page.name; im.src = page.sample;
+      const im = new Image(); im.alt = 'Colored example of ' + page.name; im.width = 896; im.height = 1200; im.loading = 'lazy'; im.src = page.sample;
       zoom.appendChild(im);
       const x = document.createElement('button'); x.type = 'button'; x.className = 'ex-x'; x.setAttribute('aria-label', 'Close the example');
       card.append(zoom, x);
@@ -908,8 +908,8 @@
     }
     /* ----- downloading and sharing: everything happens on this device, nothing is uploaded ----- */
     const number = page.picture_number;
-    const credit = () => `Coloured at ${page.site}` + (number ? ` \u00b7 Rangoo #${number}` : '');
-    const exportName = () => ['rangoo', number, page.name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''), 'coloured'].filter(Boolean).join('-') + '.png';
+    const credit = () => `Colored at ${page.site}` + (number ? ` \u00b7 Rangoo #${number}` : '');
+    const exportName = () => ['rangoo', number, page.name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''), 'colored'].filter(Boolean).join('-') + '.png';
 
     // The picture people keep: the painting, a very faint address in its bottom right corner, and a
     // white strip added underneath (so nothing covers the colouring) with the logo and the number.
@@ -951,7 +951,7 @@
         x.fillText(`Rangoo #${number}`, w - pad, mid);
         rightWide = x.measureText(`Rangoo #${number}`).width + pad;
       }
-      const line = `Coloured at ${page.site}`, room = w - 2 * (Math.max(leftEnd, rightWide) + pad);
+      const line = `Colored at ${page.site}`, room = w - 2 * (Math.max(leftEnd, rightWide) + pad);
       let size = Math.round(strip * 0.24);
       do { x.font = `${size}px Poppins, system-ui, sans-serif`; } while (x.measureText(line).width > room && --size > 10);
       x.textAlign = 'center'; x.fillStyle = '#555';
@@ -1186,7 +1186,7 @@
     const outline = { src: art.getAttribute('src'), alt: art.alt };
     const show = (on) => {
       see.setAttribute('aria-pressed', String(on));
-      see.textContent = on ? 'See the outline' : 'See it coloured';
+      see.textContent = on ? 'See the outline' : 'See it colored';
       art.src = on ? see.dataset.sample : outline.src;
       art.alt = on ? see.dataset.alt : outline.alt;
     };

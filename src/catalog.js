@@ -32,6 +32,11 @@ export const MORE = { id: 'more', name: 'More', blurb: 'More coloring pages to e
 export const THEME_EMOJI = {
   christmas: '🎄', halloween: '🎃', diwali: '🪔', easter: '🐣', thanksgiving: '🦃',
   hanukkah: '🕎', holi: '🎨', eid: '🌙', 'new-year': '🎉', valentine: '💝',
+  valentines: '💝', 'ramadan-eid': '🌙', 'pongal-sankranti': '🌾', 'republic-day': '🇮🇳', 'lunar-new-year': '🧧', 'basant-panchami': '🌼',
+};
+// The habitats a page can be tagged with (the Studio's "habitat" attribute), for the tiles and headings.
+export const HABITAT_EMOJI = {
+  forest: '🌲', jungle: '🦜', ocean: '🐋', arctic: '🐧', desert: '🌵', farm: '🐄', grassland: '🌾', mountains: '🏔️', home: '🏠', garden: '🌻', 'river-wetlands': '🏞️',
 };
 
 /* ---------- the fact section of a colouring page ---------- */
@@ -50,8 +55,8 @@ export const FACT_CARDS = {
 export const EXTRA_FACTS = { skill: 'Special skill', usedFor: 'What it’s for', howMade: 'How it’s made', moves: 'How it moves' };
 
 // The face beside the speech bubble. In this order: an "emoji" set on the page in the Studio; an animal
-// found in the subject, then in the name (the longest name wins, so "polar bear" beats "bear"); one of
-// the other subjects below; the emoji of the page's theme, category or habitat; else none.
+// found in the subject, then in the name (the longest name wins, so "polar bear" beats "bear"); the
+// emoji of the page's theme; else none.
 export const ANIMAL_EMOJI = {
   kangaroo: '🦘', fox: '🦊', 'arctic fox': '🦊', bear: '🐻', 'polar bear': '🐻‍❄️', deer: '🦌', reindeer: '🦌', elk: '🦌', moose: '🫎',
   owl: '🦉', rabbit: '🐰', hare: '🐰', wolf: '🐺', squirrel: '🐿️', chipmunk: '🐿️', hedgehog: '🦔', penguin: '🐧',
@@ -59,10 +64,6 @@ export const ANIMAL_EMOJI = {
   fish: '🐟', whale: '🐋', dolphin: '🐬', butterfly: '🦋', bee: '🐝', badger: '🦡', bison: '🦬', kitten: '🐱', cat: '🐱',
   dog: '🐶', koala: '🐨', tiger: '🐯', snake: '🐍',
 };
-export const THING_EMOJI = {
-  gingerbread: '🍪', mango: '🥭', santa: '🎅', snowman: '⛄', 'candy cane': '🍬', bell: '🔔', tree: '🎄', star: '⭐',
-};
-
 // The soft background of a colouring page: [light mode, dark mode]. The page's theme is looked up
 // first, then its category, then its habitat; a page with none of these keeps the site background.
 export const TINTS = {

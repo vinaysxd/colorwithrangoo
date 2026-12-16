@@ -10,7 +10,10 @@
 //   lastUpdated()        -> when a published page last changed
 // All writes happen only in the Studio.
 
-import { SITE, HABITATS, THEMES, MORE, THEME_EMOJI, FACT_FIELDS, FACT_CARDS, EXTRA_FACTS, ANIMAL_EMOJI, THING_EMOJI, TINTS } from './catalog.js';
+import { SITE, THEMES, THEME_EMOJI, HABITAT_EMOJI, FACT_FIELDS, FACT_CARDS, EXTRA_FACTS, ANIMAL_EMOJI, TINTS } from './catalog.js';
+import { buildIndex, search, nameMatches } from './search.js';
+import { comingSoon } from './festivals.js';
+import { REDIRECTS } from './redirects.js';
 import { colourGroups, findsOf } from './sheet-data.js';
 
 const PUBLIC_FILES = { 'art.svg': 'image/svg+xml', 'preview.webp': 'image/webp', 'pin.webp': 'image/webp', 'pin.jpg': 'image/jpeg', 'sample.webp': 'image/webp' };
@@ -25,10 +28,12 @@ export default {
 
       // Ages are not shown any more: old age addresses still lead somewhere.
       if (/^\/ages?(\/|$)/.test(path)) return Response.redirect(url.origin + '/', 301);
-      if (url.searchParams.has('age')) {
+      // (the collection pages use ?age= themselves, to narrow a list)
+      if (url.searchParams.has('age') && !path.startsWith('/category/')) {
         const to = new URL(url); to.searchParams.delete('age');
         return Response.redirect(to.href, 301);
       }
+      await loadBrand(env);
       if (path === '/') return html(renderHome(await getIndex(env, ctx), url));
       if (path === '/robots.txt') return text(`User-agent: *\nAllow: /\nSitemap: ${url.origin}/sitemap.xml\n`);
       if (path === '/sitemap.xml') return renderSitemap(await getIndex(env, ctx), url);
@@ -59,6 +64,29 @@ export default {
   },
 };
 
+// The logo and icons the site owner puts in public/brand/ (logo.png, icon-32.png, icon-180.png ...).
+// Without them the header shows the name as text and the page keeps its svg icon.
+let brand = { at: 0, logo: null, icons: [] };
+const ICON_SIZES = [16, 32, 48, 96, 180, 192, 512];
+async function loadBrand(env) {
+  if (!env.ASSETS || Date.now() - brand.at < 600000) return;
+  brand = { ...brand, at: Date.now() }; // one look every 10 minutes
+  const get = async name => {
+    try {
+      const r = await env.ASSETS.fetch(new Request(`https://assets.invalid/brand/${name}`));
+      return r.ok && /image\/png/.test(r.headers.get('content-type') || '') ? new Uint8Array(await r.arrayBuffer()) : null;
+    } catch { return null; }
+  };
+  const png = b => b && b.length > 24 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+  const [logo, ...icons] = await Promise.all([get('logo.png'), ...ICON_SIZES.map(s => get(`icon-${s}.png`))]);
+  const size = png(logo) ? new DataView(logo.buffer, logo.byteOffset) : null; // the picture's size is in its first bytes
+  brand = {
+    at: Date.now(),
+    logo: size ? { width: size.getUint32(16), height: size.getUint32(20) } : null,
+    icons: ICON_SIZES.filter((s, i) => png(icons[i])),
+  };
+}
+
 // Plain pages of text, linked from every footer.
 const TEXT_PAGES = {
   '/about': (url) => renderAbout(url),
@@ -83,46 +111,17 @@ function slugify(v) {
   return str(v).normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
 
-const HABITAT_BY_ID = new Map(HABITATS.map(h => [h.id, h]));
 const SEASON_RE = /seasonal|holiday|(^|-)themes?(-|$)|christmas|gingerbread|halloween|diwali|easter|thanksgiving|hanukkah|valentine|new-year|(^|-)(holi|eid)(-|$)/;
 
-// The groups the current pages use, for the footer. Set whenever the index is read.
-let navGroups = [];
+// Links for the footer, set whenever the index is read: [name, address].
+let navLinks = [];
 
-// Which group a Studio category belongs to: its group name, else what its ID says.
-function groupOf(c) {
-  const g = slugify(c.group);
-  if (g === MORE.id) return MORE.id;
-  if (g === THEMES.id || SEASON_RE.test(g) || SEASON_RE.test(c.id)) return THEMES.id;
-  if (g) return g;
-  return HABITATS.find(h => c.id === h.id || c.id.startsWith(h.id + '-'))?.id || MORE.id;
-}
-
-function toCategory(c) {
-  const group = groupOf(c);
-  return {
-    id: c.id,
-    name: str(c.name) || titleize(c.id),
-    blurb: str(c.blurb),
-    group,
-    groupName: str(c.group) || titleize(group),
-    order: Number(c.order) || 0,
-  };
-}
-
-function groupById(data, id) {
-  if (id === THEMES.id) return THEMES;
-  if (id === MORE.id) return MORE;
-  if (HABITAT_BY_ID.has(id)) return HABITAT_BY_ID.get(id);
-  const c = data.categories.find(x => x.group === id);
-  return c ? { id, name: c.groupName, blurb: '', emoji: MORE.emoji } : null;
-}
-
-// Habitats that have pages: the known ones in their usual order, then any the Studio added.
-function habitatGroups(data) {
-  const ids = [...HABITATS.map(h => h.id), ...new Set(data.categories.map(c => c.group))];
-  return [...new Set(ids)].filter(id => id !== THEMES.id && id !== MORE.id)
-    .map(id => groupById(data, id)).filter(g => g && groupContents(data, g.id).pages.length);
+// The page's tags: the Studio's attribute names, each a list of lower case values.
+const ATTR_KEYS = ['subjectType', 'animalGroup', 'habitat', 'festival', 'season', 'age', 'difficulty', 'style', 'region', 'topic'];
+function attrsOf(raw) {
+  const out = {};
+  if (raw && typeof raw === 'object') for (const k of ATTR_KEYS) { const v = asList(raw[k]); if (v.length) out[k] = v; }
+  return out;
 }
 
 // Turn a Studio record into what the site needs. PublicReader already gives one artwork.
@@ -131,7 +130,7 @@ function normalize(id, d, updatedAt, categoryIds) {
   const has = (key, name) => Boolean(files[key] || files[name]);
   const category = slugify(d.category || d.categoryId)
     || [...categoryIds].sort((a, b) => b.length - a.length).find(c => id.startsWith(c + '-'))
-    || MORE.id;
+    || '';
   const rest = id.startsWith(category + '-') ? id.slice(category.length + 1) : id;
   const name = str(d.name || d.title || d.animal) || titleize(rest);
   const facts = d.facts && typeof d.facts === 'object' ? d.facts : {};
@@ -146,6 +145,8 @@ function normalize(id, d, updatedAt, categoryIds) {
     subject: str(d.subject) || name.toLowerCase(),
     theme,
     themeSlug: slugify(theme),
+    attrs: attrsOf(d.attrs),
+    emoji: str(d.emoji),
     seoTitle: str(d.seoTitle),
     altText: str(d.altText) || `${name} coloring page`,
     metaDescription: str(d.metaDescription),
@@ -182,8 +183,7 @@ function str(v) {
 // the edge cache, and rebuilt as soon as the Studio says a published page changed.
 async function getIndex(env, ctx) {
   const data = await cachedIndex(env, ctx);
-  navGroups = habitatGroups(named(data));
-  if (groupContents(named(data), THEMES.id).pages.length) navGroups = [...navGroups, THEMES];
+  navLinks = navOf(named(data));
   return data;
 }
 
@@ -195,7 +195,7 @@ async function cachedIndex(env, ctx) {
 
   // The stamp is part of the key: any different answer from the Studio means a fresh index.
   const cache = caches.default;
-  const key = new Request(`https://cache.rangoo.internal/index-v7?u=${encodeURIComponent(stamp)}`);
+  const key = new Request(`https://cache.rangoo.internal/index-v8?u=${encodeURIComponent(stamp)}`);
   const hit = await cache.match(key);
   if (hit) {
     const data = await hit.json();
@@ -233,27 +233,40 @@ async function loadCategories(env) {
   }
 }
 
+// The Studio's collections, or null when it cannot list them.
+async function loadCollections(env) {
+  try {
+    const found = await studio(env).listCollections();
+    if (!Array.isArray(found)) throw new Error('listCollections did not return a list');
+    return found.filter(c => c && /^[a-z0-9-]+$/.test(c.id) && str(c.name));
+  } catch (err) {
+    console.error('Deriving collections from the categories:', err);
+    return null;
+  }
+}
+
 // Stand-in for listCategories: the categories the published pages name.
 function categoriesFromPages(pages) {
   const m = new Map();
-  for (const p of pages) if (p.category !== MORE.id && !m.has(p.category)) m.set(p.category, { id: p.category, name: p.categoryName });
+  for (const p of pages) if (p.category && !m.has(p.category)) m.set(p.category, { id: p.category, name: p.categoryName });
   return [...m.values()];
 }
 
 async function loadIndexFromDb(env) {
-  const [rows, cats] = await Promise.all([studio(env).listPublished(), loadCategories(env)]);
-  const ids = new Set((cats || []).map(c => c.id));
+  const [rows, cats, collections] = await Promise.all([studio(env).listPublished(), loadCategories(env), loadCollections(env)]);
+  const ids = new Set([...(cats || []).map(c => c.id), ...(collections || []).map(c => c.id)]);
   const pages = [];
   for (const r of rows || []) {
     const d = typeof r.data === 'string' ? safeJson(r.data) : r.data;
     if (!d || !isPublished(d) || !/^[a-z0-9-]+$/.test(r.id)) continue;
     const { facts, colours, activity, ...light } = normalize(r.id, d, r.updated_at, ids);
-    pages.push({ ...light, intro: light.intro.slice(0, 220) });
+    // the words of the facts, for the search only
+    const body = Object.values(facts).join(' ').slice(0, 700);
+    pages.push({ ...light, intro: light.intro.slice(0, 220), body });
   }
   pages.sort((a, b) => a.name.localeCompare(b.name));
-  const categories = (cats || categoriesFromPages(pages)).map(toCategory)
-    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
-  return { pages, categories, derived: !cats };
+  const categories = (cats || categoriesFromPages(pages)).map(c => ({ id: c.id, name: str(c.name) || titleize(c.id), blurb: str(c.blurb), group: str(c.group) }));
+  return { pages, categories, collections, derived: !cats || !collections };
 }
 
 function safeJson(t) { try { return JSON.parse(t); } catch { return null; } }
@@ -358,7 +371,7 @@ function numberForm(id, big) {
     </form>`;
 }
 
-function layout({ title, description, url, body, canonical, image, imageAlt, jsonLd, feed, scripts = '', finder = true }) {
+function layout({ title, description, url, body, canonical, image, imageAlt, jsonLd, feed, robots = '', scripts = '', finder = true }) {
   const fullTitle = !title ? `${SITE.name}: ${SITE.tagline}` : title.includes(SITE.name) ? title : `${title} | ${SITE.name}`;
   const desc = description || SITE.blurb;
   const canon = canonical || url.origin + url.pathname;
@@ -370,6 +383,7 @@ function layout({ title, description, url, body, canonical, image, imageAlt, jso
 <title>${esc(fullTitle)}</title>
 <meta name="description" content="${esc(desc)}">
 <link rel="canonical" href="${esc(canon)}">
+${robots ? `<meta name="robots" content="${esc(robots)}">` : ''}
 ${feed ? `<link rel="alternate" type="application/rss+xml" title="${esc(feed[1])}" href="${esc(url.origin + feed[0])}">` : ''}
 <meta property="og:site_name" content="${esc(SITE.name)}">
 <meta property="og:title" content="${esc(title || SITE.name)}">
@@ -379,16 +393,20 @@ ${feed ? `<link rel="alternate" type="application/rss+xml" title="${esc(feed[1])
 ${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imageAlt ? `<meta property="og:image:alt" content="${esc(imageAlt)}">` : ''}<meta name="twitter:card" content="summary_large_image">` : ''}
 <meta name="twitter:title" content="${esc(title || SITE.name)}">
 <meta name="theme-color" content="#2f5d3a">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+${brand.icons.length
+  ? brand.icons.map(s => `<link rel="icon" type="image/png" sizes="${s}x${s}" href="/brand/icon-${s}.png">`).join('\n') + (brand.icons.includes(180) ? '\n<link rel="apple-touch-icon" href="/brand/icon-180.png">' : '')
+  : '<link rel="icon" href="/favicon.svg" type="image/svg+xml">'}
 <link rel="preload" href="/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=23">
+<link rel="stylesheet" href="/assets/style.css?v=24">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <div class="wrap top-in">
-    <a class="logo" href="/" aria-label="${esc(SITE.name)} home"><span class="logo-mark" aria-hidden="true">🖍️</span><span>${esc(SITE.name)}</span></a>
+    <a class="logo" href="/" aria-label="${esc(SITE.name)} home">${brand.logo
+      ? `<img src="/brand/logo.png" alt="" width="${brand.logo.width}" height="${brand.logo.height}" fetchpriority="high">`
+      : `<span class="logo-mark" aria-hidden="true">🖍️</span><span>${esc(SITE.name)}</span>`}</a>
     <form class="search" action="/search" method="get" role="search">
       <label class="sr" for="q">Search coloring pages</label>
       <input id="q" name="q" type="search" placeholder="Search: fox, owl, flowers…" value="${esc(url.pathname === '/search' ? url.searchParams.get('q') || '' : '')}">
@@ -403,11 +421,11 @@ ${body}
 <footer class="foot">
   <div class="wrap">
     <p>${esc(SITE.footer)}</p>
-    <nav aria-label="Footer">${navGroups.map(g => `<a href="/habitat/${g.id}">${esc(g.name)}</a>`).join('')}</nav>
+    <nav aria-label="Footer">${navLinks.map(([name, href]) => `<a href="${href}">${esc(name)}</a>`).join('')}</nav>
     ${siteLinks()}
   </div>
 </footer>
-<script src="/assets/app.js?v=23" defer></script>
+<script src="/assets/app.js?v=24" defer></script>
 ${scripts}
 </body>
 </html>`;
@@ -420,7 +438,7 @@ function siteLinks() {
 
 function card(p) {
   return `<a class="card" href="/page/${p.id}">
-  <span class="thumb"><img src="${imgUrl(p)}" alt="${esc(p.altText)}" loading="lazy" width="300" height="400"></span>
+  <span class="thumb"><img src="${imgUrl(p)}" alt="${esc(p.altText)}" loading="lazy" decoding="async" width="600" height="804"></span>
   <span class="card-t">${esc(heading(p))}</span>
   <span class="card-m">${esc(p.categoryName)} ${numBadge(p)} ${themeBadge(p)}</span>
 </a>`;
@@ -448,31 +466,68 @@ function breadcrumbLd(items, origin, pageUrl) {
   };
 }
 
-// Pages with the category name the Studio uses now.
-function named(data) {
-  // A theme (season) is listed like a category. One with no Studio category of its name gets a
-  // stand-in, so /category/<theme> always exists.
-  const categories = [...data.categories];
-  for (const p of data.pages) {
-    if (p.themeSlug && !categories.some(c => c.id === p.themeSlug)) {
-      categories.push({ id: p.themeSlug, name: titleize(p.themeSlug), blurb: '', group: THEMES.id, groupName: THEMES.name, order: 0 });
-    }
+/* ---------------- collections ---------------- */
+
+const asList = v => [].concat(v ?? []).map(x => String(x).trim().toLowerCase()).filter(Boolean);
+
+// A saved filter: AND across attributes, OR within one. "category" is the page's home collection.
+function fits(p, filter) {
+  for (const [key, wanted] of Object.entries(filter || {})) {
+    const want = asList(wanted);
+    if (!want.length) continue;
+    const have = key === 'category' ? [p.category] : key === 'subject' ? asList(p.subject) : key === 'theme' ? [p.themeSlug] : asList(p.attrs?.[key]);
+    if (!want.some(v => have.includes(v))) return false;
   }
-  const byId = new Map(categories.map(c => [c.id, c]));
-  const pages = data.pages.map(p => {
-    const c = byId.get(p.category);
-    return { ...p, categoryName: c?.name || p.categoryName || (p.category === MORE.id ? '' : titleize(p.category)) };
-  });
-  return { pages, categories, byId };
+  return true;
 }
 
-// A page is listed under its category and, when it has a theme, under that too.
-const listedIn = (p, id) => p.category === id || p.themeSlug === id;
+const namedCache = new WeakMap();
 
-function countByCategory(pages) {
-  const m = new Map();
-  for (const p of pages) for (const id of new Set([p.category, p.themeSlug])) if (id) m.set(id, (m.get(id) || 0) + 1);
-  return m;
+// The pages with their home collection's name, and every collection with the pages that fit it:
+//   indexable: enough pages to be found through a search engine (the Studio's minimum, 8 unless set)
+//   listed:    indexable and at least 4 pages, so it is shown on the home page and in the footer
+function named(data) {
+  const hit = namedCache.get(data);
+  if (hit) return hit;
+  const legacy = data.categories || [];
+  // Without the Studio's collections each category stands in as one
+  const raw = data.collections || legacy.map(c => ({
+    id: c.id, name: c.name, kind: SEASON_RE.test(c.group) || SEASON_RE.test(c.id) ? 'festival' : 'habitat',
+    filter: { category: [c.id] }, intro: c.blurb, pinterestFeed: true,
+  }));
+  const cols = raw.map(c => ({
+    id: c.id, name: str(c.name), kind: str(c.kind) || 'custom', filter: c.filter || {}, intro: str(c.intro), parent: str(c.parent),
+    feed: c.pinterestFeed !== false, min: Number(c.minPagesToIndex) > 0 ? Number(c.minPagesToIndex) : 8,
+  }));
+  const ids = new Set(cols.map(c => c.id));
+  // A theme ("River") with no collection of its name is listed like one, under the same rules
+  for (const slug of new Set(data.pages.map(p => p.themeSlug).filter(Boolean))) {
+    if (!ids.has(slug)) { cols.push({ id: slug, name: titleize(slug), kind: 'theme', filter: { theme: [slug] }, intro: '', parent: '', feed: false, min: 8 }); ids.add(slug); }
+  }
+  const byId = new Map(cols.map(c => [c.id, c]));
+  const legacyName = new Map(legacy.map(c => [c.id, c.name]));
+  const pages = data.pages.map(p => ({ ...p, categoryName: byId.get(p.category)?.name || legacyName.get(p.category) || (p.category ? titleize(p.category) : '') }));
+  for (const c of cols) {
+    c.pages = pages.filter(p => fits(p, c.filter));
+    c.n = c.pages.length;
+    c.indexable = c.n >= c.min;
+    c.listed = c.indexable && c.n >= 4;
+    c.festivals = asList(c.filter.festival).length ? asList(c.filter.festival) : [c.id];
+  }
+  const out = { pages, collections: cols, byId, categories: legacy };
+  namedCache.set(data, out);
+  return out;
+}
+
+const isTheme = c => c.kind === 'festival' || c.kind === 'theme';
+const byCount = (a, b) => b.n - a.n || a.name.localeCompare(b.name);
+
+// Collections for the footer: the big top-level habitats, and "Themes" when there are any.
+function navOf(data) {
+  const links = data.collections.filter(c => c.listed && c.kind === 'habitat' && !c.parent).sort(byCount)
+    .map(c => [c.name, data.collections.some(k => k.parent === c.id && k.n) ? `/habitat/${c.id}` : `/category/${c.id}`]);
+  if (data.collections.some(c => c.listed && isTheme(c))) links.push([THEMES.name, `/habitat/${THEMES.id}`]);
+  return links;
 }
 
 function countText(n) { return n ? `${n} page${n === 1 ? '' : 's'}` : 'Coming soon'; }
@@ -481,47 +536,46 @@ function newest(pages) {
   return [...pages].sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)));
 }
 
-// What a group holds: its categories and the pages listed in them.
-function groupContents(data, id) {
-  const cats = data.categories.filter(c => c.group === id && data.pages.some(p => listedIn(p, c.id)));
-  // More also lists pages whose category is hidden or deleted.
-  const loose = id === MORE.id ? data.pages.filter(p => !data.byId.has(p.category)) : [];
-  const pages = data.pages.filter(p => cats.some(c => listedIn(p, c.id)) || loose.includes(p));
-  return { cats, loose, pages };
+// The emoji on a collection's tile and heading
+function collectionEmoji(c) {
+  return THEME_EMOJI[c.id] || THEME_EMOJI[c.festivals?.[0]] || HABITAT_EMOJI[c.id] || HABITAT_EMOJI[asList(c.filter.habitat)[0]] || '';
 }
 
-function categoryTile(c, n) {
-  return `<a class="tile${n ? '' : ' soon'}" href="/category/${c.id}">${THEME_EMOJI[c.id] ? `
-      <span class="tile-e" aria-hidden="true">${THEME_EMOJI[c.id]}</span>` : ''}
+function collectionTile(c) {
+  const e = collectionEmoji(c);
+  return `<a class="tile" href="/category/${c.id}">${e ? `
+      <span class="tile-e" aria-hidden="true">${e}</span>` : ''}
       <span class="tile-t">${esc(c.name)}</span>
-      <span class="tile-b">${esc(c.blurb)}</span>
-      <span class="tile-m">${countText(n)}</span>
+      <span class="tile-b">${esc(c.intro.length > 110 ? c.intro.slice(0, 107).trimEnd() + '…' : c.intro)}</span>
+      <span class="tile-m">${countText(c.n)}</span>
     </a>`;
 }
 
 /* ---------------- pages ---------------- */
 
+const themeOrder = (a, b) => comingSoon(b.festivals) - comingSoon(a.festivals) || byCount(a, b);
+
 function renderHome(index, url) {
   const data = named(index);
-  const counts = countByCategory(data.pages);
-  const groupTile = g => `<a class="tile" href="/habitat/${g.id}">
-      <span class="tile-e" aria-hidden="true">${g.emoji}</span>
-      <span class="tile-t">${esc(g.name)}</span>
-      <span class="tile-m">${countText(groupContents(data, g.id).pages.length)}</span>
-    </a>`;
-  const extra = groupContents(data, MORE.id).pages.length ? [MORE] : [];
-  const groups = [...habitatGroups(data), ...extra];
-  const habitats = groups.length ? `<section class="wrap">
-  <h2>Explore by habitat</h2>
-  <div class="tiles">${groups.map(groupTile).join('')}</div>
-</section>` : '';
-  const t = groupContents(data, THEMES.id);
-  const themes = t.pages.length ? `<section class="wrap">
+  const listed = data.collections.filter(c => c.listed);
+  const themes = listed.filter(isTheme).sort(themeOrder);
+  const habitats = listed.filter(c => c.kind === 'habitat').sort(byCount);
+  const others = listed.filter(c => !isTheme(c) && c.kind !== 'habitat').sort(byCount);
+  const tiles = list => `<div class="tiles">${list.map(collectionTile).join('')}</div>`;
+  const themeSection = themes.length ? `<section class="wrap">
   <h2><a href="/habitat/${THEMES.id}">${THEMES.emoji} ${esc(THEMES.name)}</a></h2>
   <p class="lead">${esc(THEMES.blurb)}</p>
-  <div class="tiles">${t.cats.map(c => categoryTile(c, counts.get(c.id) || 0)).join('')}</div>
+  ${tiles(themes)}
 </section>` : '';
-  const december = new Date().getUTCMonth() === 11;
+  const habitatSection = habitats.length ? `<section class="wrap">
+  <h2>Explore by habitat</h2>
+  ${tiles(habitats)}
+</section>` : '';
+  const otherSection = others.length ? `<section class="wrap">
+  <h2>More to explore</h2>
+  ${tiles(others)}
+</section>` : '';
+  const festivalSoon = themes.some(c => comingSoon(c.festivals));
   const body = `
 <section class="hero">
   <div class="wrap">
@@ -529,7 +583,8 @@ function renderHome(index, url) {
     <p>${esc(SITE.blurb)}</p>
   </div>
 </section>
-${december ? themes + habitats : habitats + themes}
+${festivalSoon ? themeSection + habitatSection : habitatSection + themeSection}
+${otherSection}
 <section class="wrap">
   <h2>Newest pages</h2>
   ${grid(newest(data.pages).slice(0, 12))}
@@ -540,57 +595,114 @@ ${december ? themes + habitats : habitats + themes}
   });
 }
 
+// /habitat/<id>: the collections inside a habitat, and the old Themes page.
 function renderGroup(index, id, url) {
   const data = named(index);
-  const g = groupById(data, id);
-  if (!g) return notFound(url);
-  const counts = countByCategory(data.pages);
-  const { cats, loose, pages } = groupContents(data, id);
-  const tiles = cats.map(c => categoryTile(c, counts.get(c.id) || 0)).join('');
-  const trail = [['Home', '/'], [g.name, '']];
+  if (id === 'more') return redirect(`${url.origin}/`, 301);
+  const isThemes = id === THEMES.id;
+  const c = isThemes ? null : data.byId.get(id);
+  const kids = isThemes ? data.collections.filter(k => isTheme(k) && k.n).sort(themeOrder)
+    : data.collections.filter(k => k.parent === id && k.n).sort(byCount);
+  if (!isThemes && (!c || !c.n)) return notFound(url);
+  if (!isThemes && !kids.length) return redirect(`${url.origin}/category/${id}`, 301);
+  const name = isThemes ? THEMES.name : c.name, emoji = isThemes ? THEMES.emoji : collectionEmoji(c);
+  const blurb = isThemes ? THEMES.blurb : c.intro;
+  const trail = [['Home', '/'], [name, '']];
   const body = `<section class="wrap">
   ${crumbs(trail)}
-  <h1>${g.emoji} ${esc(g.name)}</h1>
-  <p class="lead">${esc(g.blurb)}</p>
-  ${tiles ? `<div class="tiles">${tiles}</div>` : ''}
-  ${loose.length ? `${tiles ? '<h2>More pages</h2>' : ''}${grid(loose)}` : ''}
-  ${!pages.length && !tiles ? '<p class="empty">Pages here are coming soon.</p>' : ''}
+  <h1>${emoji ? `${emoji} ` : ''}${esc(name)}</h1>
+  ${blurb ? `<p class="lead">${esc(blurb)}</p>` : ''}
+  <div class="tiles">${kids.map(collectionTile).join('')}</div>
+  ${isThemes ? '' : `<p><a href="/category/${id}">See all ${c.n} ${esc(name)} coloring pages</a></p>`}
 </section>`;
-  const lower = g.name.toLowerCase();
+  const index_ = isThemes ? kids.some(k => k.listed) : c.indexable;
   return html(layout({
-    title: id === THEMES.id ? 'Holiday and theme coloring pages' : `${g.name} coloring pages`,
-    description: id === THEMES.id ? `${g.blurb}. Free to print.` : `Free printable ${lower} coloring pages with fun facts. ${g.blurb}`.trim(),
-    url, body,
+    title: isThemes ? 'Holiday and theme coloring pages' : `${name} coloring pages`,
+    description: isThemes ? `${THEMES.blurb}. Free to print.` : `Free printable ${name.toLowerCase()} coloring pages with fun facts. ${blurb}`.trim(),
+    url, body, canonical: `${url.origin}/habitat/${id}`, robots: index_ ? '' : 'noindex,follow',
     jsonLd: { '@context': 'https://schema.org', '@graph': [breadcrumbLd(trail, url.origin, `${url.origin}/habitat/${id}`)] },
   }));
+}
+
+// What a visitor can narrow a collection by: ?age=4-6, ?difficulty=easy, ?style=cute
+const FILTERS = { age: 'Age', difficulty: 'Difficulty', style: 'Style' };
+
+// How a tag reads on screen: "Ages 4–6", "Easy", "Holi", "India".
+function tagLabel(key, value) {
+  if (key === 'age') return `Ages ${String(value).replace('-', '–')}`;
+  return titleize(String(value).trim().replace(/\s+/g, '-'));
 }
 
 function renderCategory(index, id, url) {
   const data = named(index);
   const c = data.byId.get(id);
-  if (!c) {
-    // Hidden or deleted in the Studio: its published pages are listed under More.
-    if (data.pages.some(p => p.category === id)) return Response.redirect(`${url.origin}/habitat/${MORE.id}`, 302);
-    return notFound(url);
+  if (!c && REDIRECTS.collections[id]) return redirect(`${url.origin}/category/${REDIRECTS.collections[id]}${url.search}`, 301);
+  if (!c || !c.n) return notFound(url);
+  const chosen = {};
+  for (const k of Object.keys(FILTERS)) {
+    const v = (url.searchParams.get(k) || '').trim().toLowerCase().slice(0, 12);
+    if (v) chosen[k] = v;
   }
-  const inCategory = data.pages.filter(p => listedIn(p, id));
-  if (!inCategory.length) return notFound(url);
-  const g = groupById(data, c.group);
-  const season = c.group === THEMES.id;
-  const lead = c.blurb || (season ? `Free ${c.name} coloring pages, each with fun facts.` : '');
-  const trail = [['Home', '/'], [g.name, `/habitat/${g.id}`], [c.name, '']];
+  const filtered = Object.keys(chosen).length > 0;
+  const shown = filtered ? c.pages.filter(p => Object.entries(chosen).every(([k, v]) => asList(p.attrs?.[k]).includes(v))) : c.pages;
+  const season = isTheme(c);
+  const parent = c.parent && data.byId.get(c.parent);
+  const trail = [['Home', '/'], ...(parent && parent.n ? [[parent.name, `/habitat/${parent.id}`]] : []), [c.name, '']];
+  const plain = `${url.origin}/category/${id}`;
+  const emoji = collectionEmoji(c);
+  // links for narrowing, for the tags that differ between the pages here
+  const narrow = Object.entries(FILTERS).map(([k, label]) => {
+    const values = [...new Set(c.pages.flatMap(p => asList(p.attrs?.[k])))];
+    if (values.length < 2 && !chosen[k]) return '';
+    const link = (v, text) => `<a href="${v ? `/category/${id}?${k}=${encodeURIComponent(v)}` : `/category/${id}`}" rel="nofollow"${(chosen[k] || '') === v ? ' aria-current="true"' : ''}>${esc(text)}</a>`;
+    return `<p class="narrow-by"><span>${label}:</span> ${link('', 'All')}${values.map(v => link(v, tagLabel(k, v))).join('')}</p>`;
+  }).join('');
+  const lead = c.intro || `Free ${c.name} coloring pages, each with fun facts.`;
   const body = `<section class="wrap">
   ${crumbs(trail)}
-  <h1>${THEME_EMOJI[id] ? `${THEME_EMOJI[id]} ` : ''}${esc(c.name)} coloring pages</h1>
+  <h1>${emoji ? `${emoji} ` : ''}${esc(c.name)} coloring pages</h1>
   <p class="lead">${esc(lead)}</p>
-  ${grid(inCategory)}
+  ${narrow}
+  ${filtered && !shown.length ? '<p class="empty">No pages match that yet. <a href="/category/' + id + '">See all ' + esc(c.name) + ' pages</a>.</p>' : grid(shown)}
 </section>`;
+  const indexed = c.indexable && !filtered;
+  const labels = Object.entries(chosen).map(([k, v]) => tagLabel(k, v)).join(', ');
   return html(layout({
-    title: `${c.name} coloring pages`,
-    description: `Free printable ${season ? c.name : c.name.toLowerCase()} coloring pages, each with an easy-to-read fact sheet. ${c.blurb}`.trim(),
-    url, body, canonical: `${url.origin}/category/${id}`, feed: [`/feed/${id}.xml`, `${c.name} coloring pages`],
-    jsonLd: { '@context': 'https://schema.org', '@graph': [breadcrumbLd(trail, url.origin, `${url.origin}/category/${id}`)] },
+    title: `${c.name} coloring pages${filtered ? ` (${labels})` : ''}`,
+    description: `Free printable ${season ? c.name : c.name.toLowerCase()} coloring pages, each with an easy-to-read fact sheet. ${c.intro}`.trim(),
+    url, body, canonical: plain, robots: indexed ? '' : 'noindex,follow',
+    feed: c.feed ? [`/feed/${id}.xml`, `${c.name} coloring pages`] : null,
+    jsonLd: { '@context': 'https://schema.org', '@graph': [
+      ...(indexed ? [{
+        '@type': 'CollectionPage', name: `${c.name} coloring pages`, description: lead, url: plain,
+        mainEntity: { '@type': 'ItemList', numberOfItems: c.n, itemListElement: newest(c.pages).slice(0, 50).map((p, i) => ({ '@type': 'ListItem', position: i + 1, url: `${url.origin}/page/${p.id}`, name: heading(p) })) },
+      }] : []),
+      breadcrumbLd(trail, url.origin, plain),
+    ] },
   }));
+}
+
+/* ---------------- search ---------------- */
+
+const searchIndexes = new WeakMap(); // the cached list of pages -> its search index, rebuilt with the list
+
+function searchIndexOf(index) {
+  let built = searchIndexes.get(index);
+  if (built) return built;
+  const data = named(index);
+  const inCollections = new Map();
+  for (const c of data.collections) for (const p of c.pages) inCollections.set(p.id, [...(inCollections.get(p.id) || []), c.name]);
+  built = buildIndex(data.pages.map(p => {
+    const a = p.attrs || {};
+    const names = [p.categoryName, ...(inCollections.get(p.id) || []), ...asList(a.festival), ...asList(a.habitat)];
+    const others = Object.entries(a).filter(([k]) => !['festival', 'habitat'].includes(k)).flatMap(([, v]) => asList(v));
+    return {
+      id: p.id, date: p.publishedAt,
+      fields: [[5, `${p.name} ${heading(p)}`], [4, p.subject], [3, names.join(' ')], [2, [...others, p.theme, ...(p.tags || [])].join(' ')], [1, `${p.intro} ${p.body}`]],
+    };
+  }));
+  searchIndexes.set(index, built);
+  return built;
 }
 
 function renderSearch(index, url) {
@@ -599,20 +711,24 @@ function renderSearch(index, url) {
   const number = parsePicture(q);
   const numbered = number && data.pages.find(p => p.picture_number === number);
   if (numbered) return redirect(`${url.origin}/page/${numbered.id}`, 302);
-  const words = number ? [] : q.toLowerCase().split(/\s+/).filter(Boolean);
-  const results = words.length ? data.pages.filter(p => {
-    const group = groupById(data, data.byId.get(p.category)?.group);
-    const hay = [p.name, p.seoTitle, p.subject, p.theme, p.intro, p.categoryName, group?.name, ...(p.tags || [])].join(' ').toLowerCase();
-    return words.every(w => hay.includes(w));
-  }) : [];
+  const popular = () => [...data.collections].filter(c => c.n).sort((a, b) => b.listed - a.listed || byCount(a, b)).slice(0, 6);
+  const tiles = list => `<div class="tiles">${list.map(collectionTile).join('')}</div>`;
+  const pagesById = new Map(data.pages.map(p => [p.id, p]));
   let found = `<p class="lead">Type an animal, plant, place or ${SITE.name} number in the search box.</p>`;
   if (number) found = `<p class="lead">No picture with that number (${pictureLabel(number)}).</p>`;
-  else if (q) found = `<p class="lead">${results.length} page${results.length === 1 ? '' : 's'} found.</p>${grid(results)}`;
+  else if (q) {
+    const { full, close, terms: wanted } = search(searchIndexOf(index), q);
+    const collections = wanted.length ? data.collections.filter(c => c.n && nameMatches(c.name, wanted)).sort(byCount).slice(0, 3) : [];
+    const lead = collections.length ? `<h2>Collections</h2>${tiles(collections)}<h2>Pages</h2>` : '';
+    if (full.length) found = `${lead}<p class="lead">${full.length} page${full.length === 1 ? '' : 's'} found.</p>${grid(full.map(id => pagesById.get(id)))}`;
+    else if (close.length) found = `${lead}<p class="lead">No page matches every word. Closest matches:</p>${grid(close.slice(0, 12).map(id => pagesById.get(id)))}`;
+    else found = `${collections.length ? `<h2>Collections</h2>${tiles(collections)}` : ''}<p class="lead">No pages found. Try one of these collections:</p>${tiles(popular())}`;
+  } else found += `<h2>Popular collections</h2>${tiles(popular())}`;
   const body = `<section class="wrap">
   <h1>${q ? `Results for “${esc(q)}”` : 'Search'}</h1>
   ${found}
 </section>`;
-  return html(layout({ title: q ? `Search: ${q}` : 'Search', url, body }));
+  return html(layout({ title: q ? `Search: ${q}` : 'Search', url, body, robots: 'noindex,follow' }));
 }
 
 function redirect(to, status) {
@@ -637,7 +753,7 @@ function renderNumber(index, num, url) {
   <p><a href="/">See all coloring pages</a></p>
 </section>`;
   // the box under the message is the only one here, so the header leaves its own out
-  const res = html(layout({ title: 'No picture with that number', url, body, finder: false }), 404);
+  const res = html(layout({ title: 'No picture with that number', url, body, robots: 'noindex', finder: false }), 404);
   res.headers.set('cache-control', 'public, max-age=60');
   return res;
 }
@@ -677,9 +793,9 @@ function renderTerms(url) {
   <p>These terms apply to ${esc(SITE.domain)} (${esc(SITE.name)}), run from Australia. By using the site you agree to them.</p>
   <h2>What you can do</h2>
   <ul>
-    <li>Download, print and colour our pages for free, for personal, home and classroom use.</li>
+    <li>Download, print and color our pages for free, for personal, home and classroom use.</li>
     <li>Teachers can print copies for their students and use them in lessons.</li>
-    <li>Share photos of your finished, coloured pages, for example on social media. A mention of ${esc(SITE.name)} is appreciated.</li>
+    <li>Share photos of your finished, colored pages, for example on social media. A mention of ${esc(SITE.name)} is appreciated.</li>
     <li>Share links to our pages, including with our Pinterest button.</li>
   </ul>
   <h2>What you can’t do</h2>
@@ -777,21 +893,21 @@ function emojiIn(map, text) {
   return name ? map[name] : '';
 }
 
-function subjectEmoji(p, group) {
+// The face beside the wow fact: the page's own emoji, else an animal in its subject or name, else its theme, else none.
+function subjectEmoji(p) {
   const texts = [p.subject, p.name].map(t => String(t || '').toLowerCase());
-  return str(p.record.emoji)
-    || texts.map(t => emojiIn(ANIMAL_EMOJI, t)).find(Boolean)
-    || texts.map(t => emojiIn(THING_EMOJI, t)).find(Boolean)
-    || THEME_EMOJI[p.themeSlug] || THEME_EMOJI[p.category] || (group && group.emoji) || '';
+  return p.emoji || texts.map(t => emojiIn(ANIMAL_EMOJI, t)).find(Boolean) || THEME_EMOJI[p.themeSlug] || '';
 }
 
-// The first that is configured: theme, category, habitat.
-function tintStyle(p, group) {
-  const tint = [p.themeSlug, p.category, group].map(k => TINTS[k]).find(Boolean);
+// The soft background of a page: its theme, then its collection, then its habitat.
+const HABITAT_TINT = { arctic: 'polar', grassland: 'grasslands', jungle: 'rainforest', 'river-wetlands': 'rivers-and-lakes' };
+function tintStyle(p, home) {
+  const habitats = asList(p.attrs?.habitat).map(h => HABITAT_TINT[h] || h);
+  const tint = [p.themeSlug, p.category, home?.parent, ...habitats].map(k => TINTS[k]).find(Boolean);
   return tint ? ` style="--tint:${tint[0]};--tint-dark:${tint[1]}"` : '';
 }
 
-function factSection(p, group) {
+function factSection(p) {
   const raw = p.record.facts && typeof p.record.facts === 'object' ? p.record.facts : {};
   const type = typeOf(p.record);
   // card lines and the first-person "wow" apply only while the sentence they came from is unchanged
@@ -801,19 +917,19 @@ function factSection(p, group) {
   const wow = current(p.record.wowFirst, str(raw.wow)) || str(raw.wow);
   const bubble = wow ? `<div class="wow">
       <p class="bubble">${esc(wow)}</p>
-      ${subjectEmoji(p, group) ? `<span class="face" aria-hidden="true">${subjectEmoji(p, group)}</span>` : ''}
+      ${subjectEmoji(p) ? `<span class="face" aria-hidden="true">${subjectEmoji(p)}</span>` : ''}
     </div>` : '';
   const row = cards.length ? `<ul class="fcards">${cards.map(([, icon, label, value]) =>
     `<li><span class="ic" aria-hidden="true">${icon}</span><h2>${esc(label)}</h2><p>${esc(value)}</p></li>`).join('')}</ul>` : '';
   const colours = p.colours.length ? `<section class="ideas">
-      <h2>Colour ideas</h2>
+      <h2>Color ideas</h2>
       <ul>${p.colours.map(c => `<li><span class="dot" aria-hidden="true"${swatch(c.name) || swatch(c.parts)}></span><span><strong>${esc(c.name)}</strong> ${esc(c.parts)}</span></li>`).join('')}</ul>
     </section>` : '';
-  // grown-ups get the full sentence of every card that shows less than all of it
+  // grown-ups get what the cards do not say: the exact size, and facts with no card of their own
   const shown = new Set(cards.map(c => c[0]));
   const extra = [
     ['Did you know?', str(raw.know)],
-    ...cards.filter(([k, , , value]) => str(raw[k]) !== value).map(([k, , label]) => [k === 'size' ? 'Exact size' : label, str(raw[k])]),
+    ...cards.filter(([k, , , value]) => k === 'size' && str(raw[k]) !== value).map(([k]) => ['Exact size', str(raw[k])]),
     ...(shown.has('size') ? [] : [['Size', str(raw.size)]]),
     ...Object.entries(EXTRA_FACTS).filter(([k]) => !shown.has(k)).map(([k, label]) => [label, str(raw[k])]),
   ].filter(([, value]) => value);
@@ -827,14 +943,61 @@ function factSection(p, group) {
   return [bubble, row, colours, grown].filter(Boolean).join('\n      ');
 }
 
+// The collection (if listed on its own) that is exactly one tag: Christmas, Holi, India...
+function tagCollection(data, key, value) {
+  return data.collections.find(c => c.indexable && Object.entries(c.filter).filter(([, v]) => asList(v).length).length === 1
+    && asList(c.filter[key]).length === 1 && asList(c.filter[key])[0] === value);
+}
+
+// Tags under the heading: a link when there is a big enough collection of it, else plain text.
+function tagList(data, p) {
+  const a = p.attrs || {};
+  const tag = (label, col, emoji = '') => {
+    const inner = `${emoji ? `<span aria-hidden="true">${emoji}</span> ` : ''}${esc(label)}`;
+    return col ? `<a class="badge tag" href="/category/${col.id}">${inner}</a>` : `<span class="badge tag">${inner}</span>`;
+  };
+  const out = [];
+  const festivals = asList(a.festival);
+  for (const f of festivals) out.push(tag(tagLabel('festival', f), tagCollection(data, 'festival', f), THEME_EMOJI[f] || ''));
+  // a theme that is not a festival ("River")
+  if (!festivals.length && p.themeSlug) { const col = data.byId.get(p.themeSlug); out.push(tag(titleize(p.themeSlug), col && col.indexable ? col : null, THEME_EMOJI[p.themeSlug] || '')); }
+  for (const v of asList(a.age)) out.push(tag(tagLabel('age', v), tagCollection(data, 'age', v)));
+  for (const v of asList(a.difficulty)) out.push(tag(tagLabel('difficulty', v), tagCollection(data, 'difficulty', v)));
+  for (const v of asList(a.region).filter(r => r !== 'global')) out.push(tag(tagLabel('region', v), tagCollection(data, 'region', v)));
+  return out.join(' ');
+}
+
+// 4 to 8 pages like this one: the same subject or festival count most, then every other tag they share.
+function moreLike(data, p) {
+  const mine = p.attrs || {}, festivals = asList(mine.festival);
+  const score = x => {
+    if (x.id === p.id) return 0;
+    let s = 0;
+    if (x.subject && x.subject === p.subject) s += 100;
+    if (festivals.some(f => asList(x.attrs?.festival).includes(f))) s += 50;
+    if (x.category && x.category === p.category) s += 5;
+    if (x.themeSlug && x.themeSlug === p.themeSlug) s += 2;
+    for (const [k, v] of Object.entries(mine)) s += asList(v).filter(t => asList(x.attrs?.[k]).includes(t)).length;
+    return s;
+  };
+  const picked = data.pages.map(x => [x, score(x)]).filter(([, s]) => s > 0)
+    .sort((a, b) => b[1] - a[1] || String(b[0].publishedAt).localeCompare(String(a[0].publishedAt))).map(([x]) => x);
+  // too few share anything: add the newest pages, up to four
+  for (const x of newest(data.pages)) if (picked.length < 4 && x.id !== p.id && !picked.includes(x)) picked.push(x);
+  return picked.slice(0, 8);
+}
+
 async function renderPage(env, ctx, id, url) {
   const data = named(await getIndex(env, ctx));
-  const p = await getPage(env, id, data.categories);
-  if (!p) return notFound(url);
+  const p = await getPage(env, id, [...data.categories, ...data.collections]);
+  if (!p) {
+    const moved = REDIRECTS.pages[id];
+    return moved ? redirect(`${url.origin}/page/${moved}${url.search}`, 301) : notFound(url);
+  }
   const c = data.byId.get(p.category);
-  const g = groupById(data, c ? c.group : MORE.id);
+  const parent = c?.parent && data.byId.get(c.parent);
   const categoryName = c?.name || p.categoryName || '';
-  const more = data.pages.filter(x => x.category === p.category && x.id !== p.id).slice(0, 4);
+  const more = moreLike(data, p);
   const finds = findsOf({ t: p.name, c: categoryName }, p.record);
   const pageUrl = `${url.origin}/page/${p.id}`;
   const title = pageTitle(p);
@@ -853,38 +1016,42 @@ async function renderPage(env, ctx, id, url) {
     activity: p.activity, listFromDrawing: Boolean(p.record.checklist?.length),
     site: SITE.domain, email: SITE.email, svg: fileUrl(p, 'art.svg'), sample,
   };
+  // the trail follows the page's home collection
   const trail = [
     ['Home', '/'],
-    [g.name, `/habitat/${g.id}`],
-    ...(c ? [[c.name, `/category/${c.id}`]] : []),
+    ...(parent && parent.n ? [[parent.name, `/habitat/${parent.id}`]] : []),
+    ...(c && c.n ? [[c.name, `/category/${c.id}`]] : []),
     [h1, ''],
   ];
-  const theme = p.themeSlug ? `<a class="badge-link" href="/category/${p.themeSlug}">${themeBadge(p)}</a>` : '';
-  const body = `<div class="tinted"${tintStyle(p, g.id)}><article class="wrap page">
+  const home = c && c.indexable ? `<a href="/category/${c.id}">${esc(categoryName)}</a>` : esc(categoryName);
+  const body = `<div class="tinted"${tintStyle(p, c)}><article class="wrap page">
   ${crumbs(trail)}
   <div class="page-grid">
     <div class="page-art">
       <div class="art-box" id="art-box">
-        <img id="art-img" src="${imgUrl(p)}" alt="${esc(p.altText)}" width="600" height="800">
+        <img id="art-img" src="${imgUrl(p)}" alt="${esc(p.altText)}" width="600" height="804" loading="eager" fetchpriority="high">
       </div>
-      ${sample ? `<button class="btn see" id="see" type="button" aria-pressed="false" data-sample="${sample}" data-alt="${esc(`Colored example: ${p.altText}`)}">See it coloured</button>` : ''}
+      ${sample ? `<button class="btn see" id="see" type="button" aria-pressed="false" data-sample="${sample}" data-alt="${esc(`Colored example: ${p.altText}`)}">See it colored</button>` : ''}
       <div class="actions">
-        <button class="btn primary" id="dl" type="button">⬇️ Download PDF <small>(fact sheet + coloring page)</small></button>
-        <button class="btn" id="png" type="button">🖼️ Download PNG</button>
-        <a class="btn" id="print" href="/page/${p.id}/print" target="_blank" rel="noopener">🖨️ Print</a>
-        <button class="btn" id="paint" type="button" aria-haspopup="dialog">🎨 Color it on screen</button>
-        <a class="btn" id="pin" href="${esc(pinLink)}" target="_blank" rel="noopener">📌 Save to Pinterest</a>
+        <button class="btn primary big" id="dl" type="button">⬇️ Download PDF <small>(fact sheet + coloring page)</small></button>
+        <div class="actions-more">
+          <button class="btn small" id="png" type="button">🖼️ PNG</button>
+          <a class="btn small" id="print" href="/page/${p.id}/print" target="_blank" rel="noopener">🖨️ Print</a>
+          <button class="btn small" id="paint" type="button" aria-haspopup="dialog">🎨 Color on screen</button>
+          <a class="btn small" id="pin" href="${esc(pinLink)}" target="_blank" rel="noopener">📌 Pinterest</a>
+        </div>
       </div>
       <p class="status" id="status" role="status" aria-live="polite"></p>
     </div>
     <div class="page-facts">
       <h1>${esc(h1)}</h1>
-      <p class="meta">${numBadge(p)} ${esc(categoryName)} ${theme}</p>
+      <p class="meta">${numBadge(p)} ${home}</p>
+      <p class="tags">${tagList(data, p)}</p>
       ${p.intro ? `<p class="lead">${esc(p.intro)}</p>` : ''}
-      ${factSection(p, g)}
+      ${factSection(p)}
     </div>
   </div>
-  ${more.length ? `<section class="more"><h2>More ${esc(categoryName || 'pages')}</h2>${grid(more)}</section>` : ''}
+  ${more.length ? `<section class="more"><h2>More like this</h2>${grid(more)}</section>` : ''}
 </article></div>
 <script type="application/json" id="page-data">${JSON.stringify(pageData).replace(/</g, '\\u003c')}</script>`;
   const images = [url.origin + imgUrl(p), ...(sample ? [url.origin + sample] : [])];
@@ -918,7 +1085,8 @@ function isLandscape(svgText) {
 }
 
 async function renderPrint(env, ctx, id, url) {
-  const p = await getPage(env, id, (await getIndex(env, ctx)).categories);
+  const data = named(await getIndex(env, ctx));
+  const p = await getPage(env, id, [...data.categories, ...data.collections]);
   const file = p && await studio(env).getFile(id, 'art.svg');
   if (!file || !file.body) return notFound(url);
   const orientation = isLandscape(await new Response(file.body).text()) ? 'landscape' : 'portrait';
@@ -969,13 +1137,13 @@ function xml(body, type = 'application/xml', maxAge = 3600) {
 function renderSitemap(index, url) {
   const data = named(index);
   const o = url.origin;
-  const counts = countByCategory(data.pages);
-  const groups = [...habitatGroups(data), THEMES, MORE].filter(g => groupContents(data, g.id).pages.length);
+  const indexable = data.collections.filter(c => c.indexable);
   const urls = [
     `${o}/`,
     ...Object.keys(TEXT_PAGES).map(path => `${o}${path}`),
-    ...groups.map(g => `${o}/habitat/${g.id}`),
-    ...data.categories.filter(c => counts.get(c.id)).map(c => `${o}/category/${c.id}`),
+    ...(indexable.some(isTheme) ? [`${o}/habitat/${THEMES.id}`] : []),
+    ...indexable.filter(c => data.collections.some(k => k.parent === c.id && k.n)).map(c => `${o}/habitat/${c.id}`),
+    ...indexable.map(c => `${o}/category/${c.id}`),
   ].map(u => `<url><loc>${esc(u)}</loc></url>`);
   for (const p of data.pages) {
     const lm = p.publishedAt ? `<lastmod>${esc(String(p.publishedAt).slice(0, 10))}</lastmod>` : '';
@@ -1066,8 +1234,9 @@ async function renderRss(env, index, id, url) {
   const data = named(index);
   const all = id === 'all';
   const c = all ? null : data.byId.get(id);
-  const pages = all ? data.pages : data.pages.filter(p => listedIn(p, id));
-  if (!all && (!c || !pages.length)) return new Response('Not found', { status: 404 });
+  // a collection's feed holds only the pages whose home collection it is
+  const pages = all ? data.pages : data.pages.filter(p => p.category === id);
+  if (!all && (!c || !c.feed || !pages.length)) return new Response('Not found', { status: 404 });
 
   const stamp = await lastUpdated(env), now = Date.now(), hit = memFeeds.get(url.pathname);
   const reply = body => xml(body, 'application/rss+xml', FEED_TTL);
@@ -1122,6 +1291,6 @@ function renderBulkCsv(index, url) {
 }
 
 function notFoundHtml(url) {
-  return layout({ title: 'Page not found', url, body: `<section class="wrap narrow"><h1>We couldn’t find that page</h1><p>It may not be published yet. <a href="/">Go to the home page</a> or try the search box.</p></section>` });
+  return layout({ title: 'Page not found', url, robots: 'noindex', body: `<section class="wrap narrow"><h1>We couldn’t find that page</h1><p>It may not be published yet. <a href="/">Go to the home page</a> or try the search box.</p></section>` });
 }
 function notFound(url) { return html(notFoundHtml(url), 404); }
