@@ -48,6 +48,7 @@ export default {
         return m[2] ? await renderPrint(env, ctx, m[1], url) : await renderPage(env, ctx, m[1], url);
       }
       if ((m = path.match(/^\/files\/([a-z0-9-]+)\/([a-z.]+)$/))) return await serveFile(env, ctx, m[1], m[2], request);
+      if ((m = path.match(/^\/feed\/([a-z0-9-]+)\.xml$/))) return await renderRss(env, await getIndex(env, ctx), m[1], url);
       if ((m = path.match(/^\/feeds\/pinterest\/([a-z0-9-]+)\.xml$/))) return renderFeed(await getIndex(env, ctx), m[1], url);
 
       return notFound(url);
@@ -357,7 +358,7 @@ function numberForm(id, big) {
     </form>`;
 }
 
-function layout({ title, description, url, body, canonical, image, imageAlt, jsonLd, scripts = '', finder = true }) {
+function layout({ title, description, url, body, canonical, image, imageAlt, jsonLd, feed, scripts = '', finder = true }) {
   const fullTitle = !title ? `${SITE.name}: ${SITE.tagline}` : title.includes(SITE.name) ? title : `${title} | ${SITE.name}`;
   const desc = description || SITE.blurb;
   const canon = canonical || url.origin + url.pathname;
@@ -369,6 +370,7 @@ function layout({ title, description, url, body, canonical, image, imageAlt, jso
 <title>${esc(fullTitle)}</title>
 <meta name="description" content="${esc(desc)}">
 <link rel="canonical" href="${esc(canon)}">
+${feed ? `<link rel="alternate" type="application/rss+xml" title="${esc(feed[1])}" href="${esc(url.origin + feed[0])}">` : ''}
 <meta property="og:site_name" content="${esc(SITE.name)}">
 <meta property="og:title" content="${esc(title || SITE.name)}">
 <meta property="og:description" content="${esc(desc)}">
@@ -533,7 +535,7 @@ ${december ? themes + habitats : habitats + themes}
   ${grid(newest(data.pages).slice(0, 12))}
 </section>`;
   return layout({
-    url, body,
+    url, body, feed: ['/feed/all.xml', `${SITE.name}: new coloring pages`],
     jsonLd: { '@context': 'https://schema.org', '@type': 'WebSite', name: SITE.name, url: url.origin, potentialAction: { '@type': 'SearchAction', target: `${url.origin}/search?q={q}`, 'query-input': 'required name=q' } },
   });
 }
@@ -586,7 +588,7 @@ function renderCategory(index, id, url) {
   return html(layout({
     title: `${c.name} coloring pages`,
     description: `Free printable ${season ? c.name : c.name.toLowerCase()} coloring pages, each with an easy-to-read fact sheet. ${c.blurb}`.trim(),
-    url, body, canonical: `${url.origin}/category/${id}`,
+    url, body, canonical: `${url.origin}/category/${id}`, feed: [`/feed/${id}.xml`, `${c.name} coloring pages`],
     jsonLd: { '@context': 'https://schema.org', '@graph': [breadcrumbLd(trail, url.origin, `${url.origin}/category/${id}`)] },
   }));
 }
@@ -1029,6 +1031,73 @@ ${p.publishedAt && !isNaN(date) ? `<pubDate>${date.toUTCString()}</pubDate>\n` :
 ${items}
 </channel>
 </rss>`, 'application/rss+xml');
+}
+
+/* ---------------- RSS feeds: /feed/all.xml and /feed/<category>.xml ---------------- */
+
+const FEED_ITEMS = 50;       // newest pages in a feed
+const FEED_TTL = 900;        // seconds a feed may be cached (15 minutes)
+const SIZE_LOOKUPS = 40;     // picture sizes looked up in one request; the rest follow on the next one
+const memFeeds = new Map();  // address -> { stamp, at, body }: rebuilt when the Studio's stamp changes
+const picSizes = new Map();  // "id/name/version" -> bytes, for the enclosure's length
+
+async function picSize(env, p, name) {
+  const key = `${p.id}/${name}/${p.version}`;
+  if (picSizes.has(key)) return picSizes.get(key);
+  try {
+    const obj = await studio(env).getFile(p.id, name);
+    if (!obj || !obj.body) return 0;
+    const bytes = (await new Response(obj.body).arrayBuffer()).byteLength;
+    picSizes.set(key, bytes);
+    return bytes;
+  } catch (err) { console.error('picture size failed:', p.id, err); return 0; }
+}
+
+async function renderRss(env, index, id, url) {
+  const data = named(index);
+  const all = id === 'all';
+  const c = all ? null : data.byId.get(id);
+  const pages = all ? data.pages : data.pages.filter(p => listedIn(p, id));
+  if (!all && (!c || !pages.length)) return new Response('Not found', { status: 404 });
+
+  const stamp = await lastUpdated(env), now = Date.now(), hit = memFeeds.get(url.pathname);
+  const reply = body => xml(body, 'application/rss+xml', FEED_TTL);
+  if (hit && stamp && hit.stamp === stamp && now - hit.at < FEED_TTL * 1000) return reply(hit.body);
+
+  // only pages with a pin picture: a pin cannot be made without one
+  const shown = newest(pages).filter(pinImage).slice(0, FEED_ITEMS);
+  let lookups = SIZE_LOOKUPS;
+  const sizes = await Promise.all(shown.map(p => {
+    const name = pinImage(p).name;
+    return picSizes.has(`${p.id}/${name}/${p.version}`) || lookups-- > 0 ? picSize(env, p, name) : 0;
+  }));
+  const items = shown.map((p, i) => {
+    const link = `${url.origin}/page/${p.id}`, pin = pinImage(p), image = `${url.origin}/files/${p.id}/${pin.name}`;
+    const date = new Date(p.publishedAt);
+    return `<item>
+<title>${esc(pinTitle(p))}</title>
+<link>${esc(link)}</link>
+<guid isPermaLink="true">${esc(link)}</guid>
+<description>${esc(pinDescription(p))}</description>
+${p.publishedAt && !isNaN(date) ? `<pubDate>${date.toUTCString()}</pubDate>\n` : ''}<enclosure url="${esc(image)}" type="${pin.type}" length="${sizes[i]}"/>
+<media:content url="${esc(image)}" medium="image" type="${pin.type}"/>
+</item>`;
+  }).join('\n');
+  const newestDate = shown.map(p => new Date(p.publishedAt)).find(d => !isNaN(d));
+  const title = all ? `${SITE.name}: new coloring pages` : `${c.name} coloring pages | ${SITE.name}`;
+  const body = `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+<title>${esc(title)}</title>
+<link>${esc(all ? url.origin + '/' : `${url.origin}/category/${id}`)}</link>
+<description>${esc(all ? SITE.tagline : `Free ${c.name} coloring pages from ${SITE.name}`)}</description>
+<language>en</language>
+${newestDate ? `<lastBuildDate>${newestDate.toUTCString()}</lastBuildDate>\n` : ''}<atom:link href="${esc(url.origin + url.pathname)}" rel="self" type="application/rss+xml"/>
+${items}
+</channel>
+</rss>`;
+  // a feed with picture sizes still missing is not kept, so the next request fills them in
+  if (stamp && sizes.every((n, i) => n || !pinImage(shown[i]))) memFeeds.set(url.pathname, { stamp, at: now, body });
+  return reply(body);
 }
 
 // Pinterest's bulk upload file, one row per page with a pin picture.
