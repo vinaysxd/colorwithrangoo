@@ -34,6 +34,8 @@ export default {
         return Response.redirect(to.href, 301);
       }
       await loadBrand(env);
+      // browsers ask for this address by themselves
+      if (path === '/favicon.ico') return brand.ico ? env.ASSETS.fetch(new Request(`${url.origin}/brand/favicon.ico`)) : notFound(url);
       if (path === '/') return html(renderHome(await getIndex(env, ctx), url));
       if (path === '/robots.txt') return text(`User-agent: *\nAllow: /\nSitemap: ${url.origin}/sitemap.xml\n`);
       if (path === '/sitemap.xml') return renderSitemap(await getIndex(env, ctx), url);
@@ -66,24 +68,25 @@ export default {
 
 // The logo and icons the site owner puts in public/brand/ (logo.png, icon-32.png, icon-180.png ...).
 // Without them the header shows the name as text and the page keeps its svg icon.
-let brand = { at: 0, logo: null, icons: [] };
+let brand = { at: 0, logo: null, icons: [], ico: false };
 const ICON_SIZES = [16, 32, 48, 96, 180, 192, 512];
 async function loadBrand(env) {
   if (!env.ASSETS || Date.now() - brand.at < 600000) return;
   brand = { ...brand, at: Date.now() }; // one look every 10 minutes
-  const get = async name => {
+  const get = async (name, type = /image\/png/) => {
     try {
       const r = await env.ASSETS.fetch(new Request(`https://assets.invalid/brand/${name}`));
-      return r.ok && /image\/png/.test(r.headers.get('content-type') || '') ? new Uint8Array(await r.arrayBuffer()) : null;
+      return r.ok && type.test(r.headers.get('content-type') || '') ? new Uint8Array(await r.arrayBuffer()) : null;
     } catch { return null; }
   };
   const png = b => b && b.length > 24 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
-  const [logo, ...icons] = await Promise.all([get('logo.png'), ...ICON_SIZES.map(s => get(`icon-${s}.png`))]);
+  const [logo, ico, ...icons] = await Promise.all([get('logo.png'), get('favicon.ico', /image\//), ...ICON_SIZES.map(s => get(`icon-${s}.png`))]);
   const size = png(logo) ? new DataView(logo.buffer, logo.byteOffset) : null; // the picture's size is in its first bytes
   brand = {
     at: Date.now(),
     logo: size ? { width: size.getUint32(16), height: size.getUint32(20) } : null,
     icons: ICON_SIZES.filter((s, i) => png(icons[i])),
+    ico: Boolean(ico && ico.length),
   };
 }
 
@@ -393,11 +396,11 @@ ${feed ? `<link rel="alternate" type="application/rss+xml" title="${esc(feed[1])
 ${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imageAlt ? `<meta property="og:image:alt" content="${esc(imageAlt)}">` : ''}<meta name="twitter:card" content="summary_large_image">` : ''}
 <meta name="twitter:title" content="${esc(title || SITE.name)}">
 <meta name="theme-color" content="#2f5d3a">
-${brand.icons.length
-  ? brand.icons.map(s => `<link rel="icon" type="image/png" sizes="${s}x${s}" href="/brand/icon-${s}.png">`).join('\n') + (brand.icons.includes(180) ? '\n<link rel="apple-touch-icon" href="/brand/icon-180.png">' : '')
+${brand.icons.length || brand.ico
+  ? (brand.ico ? '<link rel="icon" href="/brand/favicon.ico" sizes="48x48">\n' : '') + brand.icons.filter(s => s <= 192).map(s => `<link rel="icon" type="image/png" sizes="${s}x${s}" href="/brand/icon-${s}.png">`).join('\n') + (brand.icons.includes(180) ? '\n<link rel="apple-touch-icon" href="/brand/icon-180.png">' : '')
   : '<link rel="icon" href="/favicon.svg" type="image/svg+xml">'}
 <link rel="preload" href="/fonts/ArchivoBlack-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=24">
+<link rel="stylesheet" href="/assets/style.css?v=25">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body>

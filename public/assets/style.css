@@ -308,7 +308,7 @@ a.badge.tag:hover { background: var(--gold-2); }
 .narrow-by span { margin-right: 2px; font-weight: 600; color: var(--muted); }
 .narrow-by a { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--ink); text-decoration: none; }
 .narrow-by a[aria-current] { background: var(--green); border-color: var(--green); color: #fff; }
-.logo img { display: block; height: 40px; width: auto; }
+.logo img { display: block; height: 56px; width: auto; padding: 2px; border-radius: 50%; background: #fff8ea; }
 .actions-more { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .btn.big { min-height: 64px; font-size: 19px; }
 .btn.small { min-height: 44px; padding: 6px 10px; font-size: 14px; font-weight: 500; }
