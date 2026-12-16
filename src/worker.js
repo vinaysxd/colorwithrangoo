@@ -10,7 +10,7 @@
 //   lastUpdated()        -> when a published page last changed
 // All writes happen only in the Studio.
 
-import { SITE, HABITATS, THEMES, MORE, THEME_EMOJI, FACT_FIELDS, FACT_CARDS, EXTRA_FACTS, SUBJECT_EMOJI, TYPE_EMOJI, TINTS } from './catalog.js';
+import { SITE, HABITATS, THEMES, MORE, THEME_EMOJI, FACT_FIELDS, FACT_CARDS, EXTRA_FACTS, ANIMAL_EMOJI, THING_EMOJI, TINTS } from './catalog.js';
 import { colourGroups, findsOf } from './sheet-data.js';
 
 const PUBLIC_FILES = { 'art.svg': 'image/svg+xml', 'preview.webp': 'image/webp', 'pin.webp': 'image/webp', 'pin.jpg': 'image/jpeg', 'sample.webp': 'image/webp' };
@@ -265,7 +265,7 @@ async function getPage(env, id, categories) {
   if (!d || !isPublished(d)) return null;
   const p = normalize(id, d, r.updated_at, new Set(categories.map(c => c.id)));
   // the checklist is worked out from the Studio's own fields, like its printed sheet
-  return { ...p, record: { checklist: d.checklist, around: d.around, facts: d.facts, subjectType: d.subjectType, mainType: d.mainType, cardLines: d.cardLines, questions: d.questions, wowFirst: d.wowFirst } };
+  return { ...p, record: { emoji: d.emoji, checklist: d.checklist, around: d.around, facts: d.facts, subjectType: d.subjectType, mainType: d.mainType, cardLines: d.cardLines, questions: d.questions, wowFirst: d.wowFirst } };
 }
 
 /* ---------------- files (via the Studio) ---------------- */
@@ -770,10 +770,19 @@ function sizeParts(text) {
   return { compare: compare && compare[0].toUpperCase() + compare.slice(1), exact: measured || !compare ? text : '' };
 }
 
-function subjectEmoji(p, type) {
-  const about = `${p.subject} ${p.name}`.toLowerCase();
-  const word = Object.keys(SUBJECT_EMOJI).find(w => new RegExp(`\\b${w}s?\\b`).test(about));
-  return word ? SUBJECT_EMOJI[word] : TYPE_EMOJI[type];
+// The longest name of the map that is a word of the text ("polar bear" before "bear"), else ''.
+function emojiIn(map, text) {
+  const name = Object.keys(map).sort((a, b) => b.length - a.length)
+    .find(k => new RegExp(`(^|[^a-z])${k}(s|es)?([^a-z]|$)`).test(text));
+  return name ? map[name] : '';
+}
+
+function subjectEmoji(p, group) {
+  const texts = [p.subject, p.name].map(t => String(t || '').toLowerCase());
+  return str(p.record.emoji)
+    || texts.map(t => emojiIn(ANIMAL_EMOJI, t)).find(Boolean)
+    || texts.map(t => emojiIn(THING_EMOJI, t)).find(Boolean)
+    || THEME_EMOJI[p.themeSlug] || THEME_EMOJI[p.category] || (group && group.emoji) || '';
 }
 
 // The first that is configured: theme, category, habitat.
@@ -782,7 +791,7 @@ function tintStyle(p, group) {
   return tint ? ` style="--tint:${tint[0]};--tint-dark:${tint[1]}"` : '';
 }
 
-function factSection(p) {
+function factSection(p, group) {
   const raw = p.record.facts && typeof p.record.facts === 'object' ? p.record.facts : {};
   const type = typeOf(p.record);
   // card lines and the first-person "wow" apply only while the sentence they came from is unchanged
@@ -792,7 +801,7 @@ function factSection(p) {
   const wow = current(p.record.wowFirst, str(raw.wow)) || str(raw.wow);
   const bubble = wow ? `<div class="wow">
       <p class="bubble">${esc(wow)}</p>
-      <span class="face" aria-hidden="true">${subjectEmoji(p, type)}</span>
+      ${subjectEmoji(p, group) ? `<span class="face" aria-hidden="true">${subjectEmoji(p, group)}</span>` : ''}
     </div>` : '';
   const row = cards.length ? `<ul class="fcards">${cards.map(([, icon, label, value]) =>
     `<li><span class="ic" aria-hidden="true">${icon}</span><h2>${esc(label)}</h2><p>${esc(value)}</p></li>`).join('')}</ul>` : '';
@@ -872,7 +881,7 @@ async function renderPage(env, ctx, id, url) {
       <h1>${esc(h1)}</h1>
       <p class="meta">${numBadge(p)} ${esc(categoryName)} ${theme}</p>
       ${p.intro ? `<p class="lead">${esc(p.intro)}</p>` : ''}
-      ${factSection(p)}
+      ${factSection(p, g)}
     </div>
   </div>
   ${more.length ? `<section class="more"><h2>More ${esc(categoryName || 'pages')}</h2>${grid(more)}</section>` : ''}

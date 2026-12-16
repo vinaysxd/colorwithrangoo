@@ -49,14 +49,19 @@ export const FACT_CARDS = {
 // Facts with no card of their own are listed for grown-ups under these headings.
 export const EXTRA_FACTS = { skill: 'Special skill', usedFor: 'What it’s for', howMade: 'How it’s made', moves: 'How it moves' };
 
-// The face beside the speech bubble: the first of these words in the subject or name, else one for the type.
-export const SUBJECT_EMOJI = {
-  gingerbread: '🍪', mango: '🥭', santa: '🎅', snowman: '⛄', reindeer: '🦌', deer: '🦌', elk: '🦌', moose: '🫎', badger: '🦡', bear: '🐻', bison: '🦬',
-  chipmunk: '🐿️', squirrel: '🐿️', rabbit: '🐰', wolf: '🐺', fox: '🦊', kitten: '🐱', cat: '🐱', dog: '🐶', owl: '🦉', penguin: '🐧',
-  kangaroo: '🦘', koala: '🐨', panda: '🐼', tiger: '🐯', frog: '🐸', snake: '🐍', hedgehog: '🦔', raccoon: '🦝', beaver: '🦫', whale: '🐋',
-  'candy cane': '🍬', bell: '🔔', tree: '🎄', star: '⭐',
+// The face beside the speech bubble. In this order: an "emoji" set on the page in the Studio; an animal
+// found in the subject, then in the name (the longest name wins, so "polar bear" beats "bear"); one of
+// the other subjects below; the emoji of the page's theme, category or habitat; else none.
+export const ANIMAL_EMOJI = {
+  kangaroo: '🦘', fox: '🦊', 'arctic fox': '🦊', bear: '🐻', 'polar bear': '🐻‍❄️', deer: '🦌', reindeer: '🦌', elk: '🦌', moose: '🫎',
+  owl: '🦉', rabbit: '🐰', hare: '🐰', wolf: '🐺', squirrel: '🐿️', chipmunk: '🐿️', hedgehog: '🦔', penguin: '🐧',
+  panda: '🐼', 'red panda': '🐼', raccoon: '🦝', beaver: '🦫', bird: '🐦', eagle: '🦅', robin: '🐦', frog: '🐸', turtle: '🐢',
+  fish: '🐟', whale: '🐋', dolphin: '🐬', butterfly: '🦋', bee: '🐝', badger: '🦡', bison: '🦬', kitten: '🐱', cat: '🐱',
+  dog: '🐶', koala: '🐨', tiger: '🐯', snake: '🐍',
 };
-export const TYPE_EMOJI = { animal: '🐾', character: '✨', object: '🎁', food: '🍽️', vehicle: '🚗', place_or_scene: '🗺️', plant: '🌱' };
+export const THING_EMOJI = {
+  gingerbread: '🍪', mango: '🥭', santa: '🎅', snowman: '⛄', 'candy cane': '🍬', bell: '🔔', tree: '🎄', star: '⭐',
+};
 
 // The soft background of a colouring page: [light mode, dark mode]. The page's theme is looked up
 // first, then its category, then its habitat; a page with none of these keeps the site background.
