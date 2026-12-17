@@ -8,6 +8,8 @@
 //   getFile(id, name)    -> { body, contentType } | null  (art.svg, preview.webp, pin.webp, pin.jpg,
 //                           sample.webp; the Studio resolves where legacy files live)
 //   lastUpdated()        -> when a published page last changed
+//   listBooks()          -> Live printed books [{ id, title, subtitle, ageRange, coverImageKey, pageCount, printedPages, samplePageIds, blurb, buyUrl, price }]
+//   getBookFile(id, name)-> { body, contentType } | null  (a Live book's cover.webp only, never its PDFs)
 // All writes happen only in the Studio.
 
 import { SITE, THEMES, THEME_EMOJI, HABITAT_EMOJI, FACT_FIELDS, FACT_CARDS, EXTRA_FACTS, ANIMAL_EMOJI, TINTS } from './catalog.js';
@@ -47,6 +49,9 @@ export default {
 
       let m;
       if ((m = path.match(/^\/(\d{1,7})$/))) return renderNumber(await getIndex(env, ctx), Number(m[1]), url);
+      if (path === '/books') return renderBooks(await getIndex(env, ctx), url);
+      if ((m = path.match(/^\/books\/([a-z0-9-]+)\/cover\.webp$/))) return await serveBookCover(env, m[1]);
+      if ((m = path.match(/^\/books\/([a-z0-9-]+)$/))) return renderBook(await getIndex(env, ctx), m[1], url);
       if (path === '/collections') return renderCollections(await getIndex(env, ctx), '', url);
       if ((m = path.match(/^\/collections\/([a-z]+)$/))) return renderCollections(await getIndex(env, ctx), m[1], url);
       if ((m = path.match(/^\/habitat\/([a-z0-9-]+)$/))) return renderGroup(await getIndex(env, ctx), m[1], url);
@@ -187,9 +192,32 @@ function str(v) {
 // All published pages (light fields only) and the Studio's categories. Cached in memory and in
 // the edge cache, and rebuilt as soon as the Studio says a published page changed.
 async function getIndex(env, ctx) {
-  const data = await cachedIndex(env, ctx);
+  const [data, found] = await Promise.all([cachedIndex(env, ctx), getBooks(env)]);
+  liveBooks = found;
   navLinks = navOf(named(data));
   return data;
+}
+
+// The Studio's Live printed books. Kept for a couple of minutes; a Studio that cannot answer means no books.
+let liveBooks = [], booksMem = { at: 0, list: [] };
+async function getBooks(env) {
+  if (!env.LOCAL_DEV && Date.now() - booksMem.at < 120000) return booksMem.list;
+  let list = [];
+  try {
+    const found = await studio(env).listBooks();
+    list = (Array.isArray(found) ? found : []).filter(b => b && /^[a-z0-9-]+$/.test(b.id) && str(b.title) && /^https:\/\//.test(str(b.buyUrl))).map(cleanBook);
+  } catch (err) { console.error('listBooks failed (no books shown):', err); }
+  booksMem = { at: Date.now(), list };
+  return list;
+}
+
+function cleanBook(b) {
+  const n = v => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : 0);
+  return {
+    id: b.id, title: str(b.title), subtitle: str(b.subtitle), ageRange: str(b.ageRange), blurb: str(b.blurb),
+    price: str(b.price).slice(0, 20), buyUrl: str(b.buyUrl), hasCover: Boolean(str(b.coverImageKey)),
+    pageCount: n(b.pageCount), printedPages: n(b.printedPages), samplePageIds: asList(b.samplePageIds).filter(x => /^[a-z0-9-]+$/.test(x)),
+  };
 }
 
 async function cachedIndex(env, ctx) {
@@ -434,6 +462,7 @@ function layout({ title, description, url, body, canonical, image, imageAlt, jso
   const q = url.pathname === '/search' ? url.searchParams.get('q') || '' : '';
   const logoW = brand.logo ? Math.round(52 * brand.logo.width / brand.logo.height) : 0;
   const nav = navLinks.map(([name, href]) => `<a href="${href}">${esc(name)}</a>`).join('');
+  const footBooks = liveBooks.length ? '<a href="/books">Books</a>' : '';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -458,7 +487,7 @@ ${brand.icons.length || brand.ico
 <link rel="preload" href="/fonts/Fredoka-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/Nunito-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/Nunito-Bold.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=27">
+<link rel="stylesheet" href="/assets/style.css?v=28">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body${bodyClass ? ` class="${bodyClass}"` : ''}>
@@ -485,7 +514,7 @@ ${body}
 <footer class="foot">
   <div class="wrap foot-in">
     <p>${esc(SITE.footer)}</p>
-    <nav aria-label="About this site"><a href="/about">About</a><a href="/contact">Contact</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
+    <nav aria-label="About this site">${footBooks}<a href="/about">About</a><a href="/contact">Contact</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
   </div>
 </footer>
 <script src="/assets/app.js?v=25" defer></script>
@@ -634,6 +663,7 @@ function navOf(data) {
   const out = [];
   if (data.collections.some(c => c.indexable && isFestival(c))) out.push(['Festivals', `/habitat/${THEMES.id}`]);
   for (const [key, g] of Object.entries(LANDINGS)) if (data.collections.some(c => c.indexable && g.pick(c))) out.push([g.name, `/collections/${key}`]);
+  if (liveBooks.length) out.push(['Books', '/books']); // only while at least one book is Live
   return out;
 }
 
@@ -1368,6 +1398,122 @@ else art.addEventListener('load', () => window.print(), { once: true });
 </html>`);
 }
 
+/* ---------------- printed books (Live books from the Studio) ---------------- */
+
+const BOOK_NOTE = 'Printed books are an optional extra. Every coloring page stays free to download and print online.';
+
+// "Ages 4-8" / "4 to 8" / "3+" -> { min, max } for the structured data
+function ageBounds(text) {
+  const m = String(text).match(/(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})/) || String(text).match(/(\d{1,2})\s*\+/);
+  return m ? { min: Number(m[1]), max: m[2] ? Number(m[2]) : undefined } : null;
+}
+
+// "$9.99" -> { price: '9.99', currency: 'USD' }; nothing when the price is not a plain amount
+function priceParts(text) {
+  const t = String(text).trim();
+  const m = t.match(/(\d+(?:[.,]\d{1,2})?)/);
+  if (!m) return null;
+  const code = (t.match(/\b(USD|GBP|EUR|INR|CAD|AUD)\b/i) || [])[1];
+  const currency = code ? code.toUpperCase() : t.includes('£') ? 'GBP' : t.includes('€') ? 'EUR' : t.includes('₹') ? 'INR' : t.includes('$') ? 'USD' : '';
+  return currency ? { price: m[1].replace(',', '.'), currency } : null;
+}
+
+const coverUrl = b => `/books/${b.id}/cover.webp`;
+const pagesText = n => `${n} coloring page${n === 1 ? '' : 's'}`;
+
+function buyButton(b, cls = '') {
+  return `<a class="btn rust buy ${cls}" href="${esc(b.buyUrl)}" target="_blank" rel="noopener">${icon('book', 20)} Buy printed book<span class="sr"> (opens in a new tab)</span></a>`;
+}
+
+function bookCover(b, size, eager) {
+  return b.hasCover
+    ? `<img class="bk-img" src="${coverUrl(b)}" alt="Cover of ${esc(b.title)}" width="600" height="804"${eager ? ' fetchpriority="high"' : ' loading="lazy" decoding="async"'}>`
+    : `<span class="bk-img bk-none" role="img" aria-label="${esc(b.title)}">${icon('book', size)}</span>`;
+}
+
+function renderBooks(index, url) {
+  const books = liveBooks;
+  const head = `<section class="about-hero books-hero"><div class="wrap">
+    <p class="eyebrow">PRINTED BOOKS</p><h1>${esc(SITE.name)} printed coloring books</h1>
+    <p class="hero-lead">${books.length ? 'Pages from the site, bound into a real book with a fact sheet for every picture.' : 'Optional printed versions of the pages you already know.'}${books.length ? ' ' + esc(BOOK_NOTE) : ''}</p></div></section>`;
+  const cards = books.map(b => `<article class="bk-card">
+      <a class="bk-cover" href="/books/${b.id}" tabindex="-1" aria-hidden="true">${bookCover(b, 64)}</a>
+      <div class="bk-body">
+        <h2><a href="/books/${b.id}">${esc(b.title)}</a></h2>
+        ${b.subtitle ? `<p class="bk-sub">${esc(b.subtitle)}</p>` : ''}
+        <p class="bk-meta">${[b.pageCount ? pagesText(b.pageCount) : '', b.ageRange].filter(Boolean).map(esc).join(' · ')}</p>
+        ${b.blurb ? `<p class="bk-blurb">${esc(b.blurb.length > 170 ? b.blurb.slice(0, 167).replace(/\s+\S*$/, '') + '…' : b.blurb)}</p>` : ''}
+        <p class="bk-buyrow">${b.price ? `<span class="bk-price">${esc(b.price)}</span>` : ''}${buyButton(b)}</p>
+        <a class="bk-more" href="/books/${b.id}">See inside</a>
+      </div></article>`).join('');
+  const body = `${head}<div class="wrap sec">${books.length
+    ? `<div class="bk-grid">${cards}</div>`
+    : `<div class="a-card bk-empty"><h2>Printed books coming soon</h2><p>We are putting the first ${esc(SITE.name)} coloring books together. Until then, every page on the site is free to print at home.</p><p><a class="btn rust" href="/">Browse the free coloring pages</a></p></div>`}
+    <p class="bk-note">${esc(BOOK_NOTE)}</p></div>`;
+  return html(layout({
+    title: 'Printed Coloring Books',
+    description: books.length ? `Printed ${SITE.name} coloring books with a fact sheet for every picture. ${BOOK_NOTE}` : `Printed ${SITE.name} coloring books are coming soon. Every coloring page stays free online.`,
+    url, body, robots: books.length ? '' : 'noindex,follow',
+    image: books.length && books[0].hasCover ? coverUrl(books[0]) : '', imageAlt: books.length && books[0].hasCover ? `Cover of ${books[0].title}` : '',
+    jsonLd: books.length ? { '@context': 'https://schema.org', '@graph': [
+      { '@type': 'CollectionPage', name: `${SITE.name} printed coloring books`, url: `${url.origin}/books`, isPartOf: { '@type': 'WebSite', name: SITE.name, url: url.origin } },
+      { '@type': 'ItemList', itemListElement: books.map((b, i) => ({ '@type': 'ListItem', position: i + 1, url: `${url.origin}/books/${b.id}`, name: b.title })) },
+      breadcrumbLd([['Home', '/'], ['Books', '']], url.origin, `${url.origin}/books`),
+    ] } : null,
+  }));
+}
+
+function renderBook(index, id, url) {
+  const b = liveBooks.find(x => x.id === id);
+  if (!b) return notFound(url);
+  const data = named(index), byId = new Map(data.pages.map(p => [p.id, p]));
+  const samples = b.samplePageIds.map(x => byId.get(x)).filter(p => p && (p.hasPreview || p.hasPin)).slice(0, 4);
+  const trail = [['Home', '/'], ['Books', '/books'], [b.title, '']];
+  const facts = [b.pageCount ? pagesText(b.pageCount) : '', b.ageRange, b.printedPages ? `${b.printedPages} printed pages` : ''].filter(Boolean);
+  const body = `<div class="wrap sec">
+  ${crumbs(trail)}
+  <article class="bk-one">
+    <div class="bk-bigcover">${bookCover(b, 120, true)}</div>
+    <div class="bk-info">
+      <p class="eyebrow">PRINTED BOOK</p>
+      <h1>${esc(b.title)}</h1>
+      ${b.subtitle ? `<p class="bk-sub">${esc(b.subtitle)}</p>` : ''}
+      ${facts.length ? `<ul class="bk-facts">${facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+      ${b.blurb ? `<p class="bk-full">${esc(b.blurb)}</p>` : ''}
+      <p class="bk-buyrow">${b.price ? `<span class="bk-price big">${esc(b.price)}</span>` : ''}${buyButton(b, 'big')}</p>
+      <p class="bk-note">${esc(BOOK_NOTE)} The Buy button opens the printer's shop in a new tab.</p>
+    </div>
+  </article>
+  ${samples.length ? `<section class="sec" aria-labelledby="bk-in"><h2 id="bk-in">A few pages from inside</h2>
+    <p class="bk-note">These pages are also free to print on the site.</p>
+    <ul class="bk-samples">${samples.map(p => `<li><a href="/page/${p.id}"><img src="${imgUrl(p)}" alt="${esc(p.altText)}" width="600" height="804" loading="lazy" decoding="async"><span>${esc(heading(p))}</span></a></li>`).join('')}</ul></section>` : ''}
+</div>`;
+  const pp = priceParts(b.price), ages = ageBounds(b.ageRange);
+  const desc = (b.blurb || `${b.title}, a printed ${SITE.name} coloring book.`).slice(0, 300);
+  return html(layout({
+    title: `${b.title}: Printed Coloring Book`,
+    description: desc.length > 155 ? desc.slice(0, 152).replace(/\s+\S*$/, '') + '…' : desc,
+    url, body, image: b.hasCover ? coverUrl(b) : '', imageAlt: b.hasCover ? `Cover of ${b.title}` : '',
+    jsonLd: { '@context': 'https://schema.org', '@graph': [
+      { '@type': ['Product', 'Book'], '@id': `${url.origin}/books/${b.id}#book`, name: b.title, ...(b.subtitle ? { alternateName: b.subtitle } : {}),
+        description: b.blurb || desc, url: `${url.origin}/books/${b.id}`, ...(b.hasCover ? { image: `${url.origin}${coverUrl(b)}` } : {}),
+        brand: { '@type': 'Brand', name: SITE.name }, author: { '@type': 'Organization', name: SITE.name, url: url.origin }, bookFormat: 'https://schema.org/Paperback',
+        inLanguage: 'en', isAccessibleForFree: false, ...(b.printedPages ? { numberOfPages: b.printedPages } : {}),
+        ...(ages ? { audience: { '@type': 'PeopleAudience', suggestedMinAge: ages.min, ...(ages.max ? { suggestedMaxAge: ages.max } : {}) } } : {}),
+        ...(pp ? { offers: { '@type': 'Offer', url: b.buyUrl, price: pp.price, priceCurrency: pp.currency, availability: 'https://schema.org/InStock', itemCondition: 'https://schema.org/NewCondition' } } : {}) },
+      breadcrumbLd(trail, url.origin, `${url.origin}/books/${b.id}`),
+    ] },
+  }));
+}
+
+// A Live book's cover picture. The Studio only hands out the cover, never the book's PDFs.
+async function serveBookCover(env, id) {
+  if (!liveBooks.some(b => b.id === id) && !(await getBooks(env)).some(b => b.id === id)) return new Response('Not found', { status: 404 });
+  const obj = await studio(env).getBookFile(id, 'cover.webp');
+  if (!obj || !obj.body) return new Response('Not found', { status: 404 });
+  return new Response(obj.body, { headers: { 'content-type': 'image/webp', 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff' } });
+}
+
 function xml(body, type = 'application/xml', maxAge = 3600) {
   return new Response(`<?xml version="1.0" encoding="UTF-8"?>\n${body}`, {
     headers: { 'content-type': `${type}; charset=utf-8`, 'cache-control': `public, max-age=${maxAge}` },
@@ -1381,6 +1527,7 @@ function renderSitemap(index, url) {
   const urls = [
     `${o}/`,
     ...Object.keys(TEXT_PAGES).map(path => `${o}${path}`),
+    ...(liveBooks.length ? [`${o}/books`, ...liveBooks.map(b => `${o}/books/${b.id}`)] : []),
     ...(indexable.some(isFestival) ? [`${o}/habitat/${THEMES.id}`] : []),
     ...indexable.filter(c => data.collections.some(k => k.parent === c.id && k.n)).map(c => `${o}/habitat/${c.id}`),
     ...Object.entries(LANDINGS).filter(([, g]) => indexable.some(g.pick)).map(([k]) => `${o}/collections/${k}`),
