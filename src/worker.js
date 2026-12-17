@@ -457,7 +457,7 @@ ${brand.icons.length || brand.ico
 <link rel="preload" href="/fonts/Fredoka-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/Nunito-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/Nunito-Bold.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=26">
+<link rel="stylesheet" href="/assets/style.css?v=27">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body${bodyClass ? ` class="${bodyClass}"` : ''}>
@@ -933,13 +933,77 @@ function textPage(url, title, description, content) {
   return layout({ title, description, url, body: `<section class="wrap narrow prose">\n  <h1>${esc(title)}</h1>\n  ${content}\n</section>` });
 }
 
+// A mascot pose: WebP with a PNG fallback. Only the hero one is loaded eagerly.
+function mascot(pose, alt = '', eager = false) {
+  return `<picture><source srcset="/brand/mascot/rangoo-${pose}.webp" type="image/webp"><img src="/brand/mascot/rangoo-${pose}.png" alt="${esc(alt)}" width="480" height="480" ${eager ? 'fetchpriority="high"' : 'loading="lazy" decoding="async"'}></picture>`;
+}
+
+const FAQ = [
+  ['Is Rangoo free?', 'Yes. Every page is free to download, print and color.'],
+  ['Can I use the pages in my classroom?', 'Yes. Print as many copies as your class needs.'],
+  ['Can I share the pages?', 'Please share the link to the page. Don’t sell the pages or put them in products without asking us.'],
+  ['How often are new pages added?', 'Every week, with extra pages before festivals and holidays.'],
+  ['Do you track children or use cookies?', 'No. There are no accounts, no cookies and no ads that track anyone.'],
+];
+
 function renderAbout(url) {
-  return textPage(url, `About ${SITE.name}`, `${SITE.name} makes free coloring pages with fun facts, for home and classroom use.`, `
-  <p>${esc(SITE.name)} makes free coloring pages with fun facts. Each page has a drawing to color and a fact sheet about what’s in it. You can download it as a PDF, print it, or color it on screen. Pages are free for home and classroom use.</p>
-  <h2>Who makes ${esc(SITE.name)}</h2>
-  <p>${esc(SITE.name)} is made by [PLACEHOLDER: your name or team] in [PLACEHOLDER: city and country]. [PLACEHOLDER: why you started it.] The drawings and texts are AI-assisted and reviewed before they are published.</p>
-  <h2>New pages</h2>
-  <p>We add new pages regularly. Have an idea for one? <a href="/contact">Tell us</a>.</p>`);
+  const { maker, city, social } = SITE;
+  const link = (name, href) => href ? `<a href="${esc(href)}" rel="me noopener" target="_blank">${name}</a>` : name;
+  const madeBy = maker && city ? `${esc(SITE.name)} is made by ${esc(maker)} in ${esc(city)}. ` : '';
+  const body = `
+<section class="about-hero">
+  <div class="wrap about-hero-in">
+    <div class="about-hero-text">
+      <p class="eyebrow">ABOUT</p>
+      <h1>Meet ${esc(SITE.name)}</h1>
+      <p class="hero-lead">${esc(SITE.name)} makes free coloring pages with real facts inside. Every page has a drawing to color and a fact sheet about what’s in it. Download it as a PDF, print it, or color it on screen, free for home and classroom use.</p>
+    </div>
+    <div class="mascot m-hero">${mascot('wave', 'Rangoo the red panda waving hello', true)}</div>
+  </div>
+</section>
+<div class="wrap about">
+  <section class="a-row" aria-labelledby="story-h">
+    <div class="a-card"><h2 id="story-h">The Rangoo story</h2>
+      <p>${esc(SITE.name)} is a curious little red panda from the Himalayan forests who never goes anywhere without a crayon. “Rang” means colour, and ${esc(SITE.name)} believes the whole world is worth coloring: wild animals, faraway places, festivals and seasons.</p></div>
+    <div class="mascot">${mascot('read')}</div>
+  </section>
+  <section class="a-card" aria-labelledby="who-h">
+    <h2 id="who-h">Who makes ${esc(SITE.name)}</h2>
+    <p>${madeBy}I wanted coloring pages that teach something, so every drawing comes with real facts. ${esc(SITE.name)} is growing into a family brand with more to come, and the pages will always stay free.</p>
+  </section>
+  <section class="a-row" aria-labelledby="check-h">
+    <div class="a-card"><h2 id="check-h">How we check every page</h2>
+      <ul class="a-list">
+        <li>Facts are checked against trusted sources before a page goes live.</li>
+        <li>Every drawing is checked so colors stay inside the lines, on paper and on screen.</li>
+        <li>The drawings and texts are AI-assisted, and every page is reviewed by a person before it is published.</li>
+      </ul></div>
+    <div class="mascot">${mascot('magnify')}</div>
+  </section>
+  <section class="a-card" aria-labelledby="num-h">
+    <h2 id="num-h">Page numbers</h2>
+    <p>Every page has its own number and QR code, so a printed sheet always leads back to the right page here. Type the number into the search box to find it.</p>
+  </section>
+  <section class="a-row peek-row" aria-labelledby="faq-h">
+    <div class="mascot m-peek">${mascot('peek')}</div>
+    <div class="a-card"><h2 id="faq-h">Questions</h2>
+      <div class="faq">${FAQ.map(([q, ans]) => `<details><summary>${esc(q)}</summary><p>${esc(ans)}</p></details>`).join('')}</div></div>
+  </section>
+  <section class="a-row" aria-labelledby="req-h">
+    <div class="a-card"><h2 id="req-h">Request a page</h2>
+      <p>Is there an animal, place or festival you’d love to color? Tell us and ${esc(SITE.name)} might draw it next.</p>
+      <p><a class="btn rust" href="/contact">Suggest a page</a></p></div>
+    <div class="mascot">${mascot('crayon')}</div>
+  </section>
+  <p class="a-note">${mascot('sleep')}<span>Made with crayons and curiosity. Follow ${esc(SITE.name)} on ${link('Pinterest', social.pinterest)} and ${link('Instagram', social.instagram)}.</span></p>
+</div>`;
+  return layout({
+    title: `About ${SITE.name}`, description: `${SITE.name} makes free coloring pages with real facts inside, for home and classroom use.`, url, body,
+    jsonLd: { '@context': 'https://schema.org', '@graph': [
+      { '@type': 'Organization', name: SITE.name, url: url.origin, logo: `${url.origin}/brand/logo.png`, ...(social.pinterest || social.instagram ? { sameAs: [social.pinterest, social.instagram].filter(Boolean) } : {}) },
+      { '@type': 'FAQPage', mainEntity: FAQ.map(([q, ans]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: ans } })) },
+    ] },
+  });
 }
 
 function renderContact(url) {

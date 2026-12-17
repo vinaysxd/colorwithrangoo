@@ -8,6 +8,9 @@ export const SITE = {
   tagline: 'Free coloring pages with real facts about the world',
   blurb: 'Every page comes with a fact sheet. Download both as one PDF, print them, or color right here on screen.',
   footer: '© Rangoo. Free for personal and classroom use, not for resale.',
+  // shown on the About page when filled in: "Rangoo is made by <maker> in <city>", and the profile links
+  maker: '', city: '',
+  social: { pinterest: '', instagram: '' },
 };
 
 // Looks for groups the Studio may name. A habitat shows only when it has published pages;
