@@ -421,7 +421,8 @@ const HABITAT_ICON = { forest: 'tree', jungle: 'leaf', ocean: 'wave', arctic: 's
 const TINT_NAMES = ['peach', 'mint', 'sky', 'butter', 'aqua'];
 
 function collectionIcon(c) {
-  if (isTheme(c)) return 'calendar';
+  if (isFestival(c)) return 'calendar';
+  if (isTheme(c)) return HABITAT_ICON[c.id] || 'tree';
   if (c.kind === 'habitat') return HABITAT_ICON[asList(c.filter.habitat)[0] || c.id] || 'tree';
   return { topic: 'book', age: 'star', style: 'palette', subject: 'paw' }[c.kind] || 'leaf';
 }
@@ -587,7 +588,14 @@ function named(data) {
   return out;
 }
 
-const isTheme = c => c.kind === 'festival' || c.kind === 'theme';
+// What decides the section of a collection is its kind, never its name:
+//   festival: a real festival or holiday (the Studio's kind "festival", or a festival attribute filter). Only these are under "Festivals".
+//   theme:    the listing the site makes for a page's free-text theme ("river"). It is not a festival; with 8 or more pages it is
+//             listed with the habitats, with fewer it stays reachable by its address but is left out of every list.
+const isFestival = c => c.kind === 'festival' || (c.kind !== 'theme' && asList(c.filter.festival).length > 0);
+const isTheme = c => c.kind === 'theme';
+// shown in the menus, on the home page and in lists: a theme needs at least 4 published pages (and to be indexable), like every listed collection
+const shownTheme = c => !isTheme(c) || c.listed;
 const byCount = (a, b) => b.n - a.n || a.name.localeCompare(b.name);
 
 function countText(n) { return n ? `${n} page${n === 1 ? '' : 's'}` : 'Coming soon'; }
@@ -615,7 +623,7 @@ const HABITAT_FILL = ['jungle', 'ocean', 'arctic', 'desert', 'farm', 'grassland'
 
 // Pages that list collections: the landing lists in the main menu.
 const LANDINGS = {
-  habitats: { name: 'Habitats', blurb: 'Animals, plants and places, sorted by where they live.', pick: c => c.kind === 'habitat' },
+  habitats: { name: 'Habitats and themes', blurb: 'Animals, plants and places, sorted by where they live, and themes like rivers and gardens.', pick: c => c.kind === 'habitat' || (isTheme(c) && c.listed) },
   age: { name: 'By age', blurb: 'Coloring pages picked for each age.', pick: c => c.kind === 'age' || asList(c.filter.age).length > 0 },
   world: { name: 'Around the world', blurb: 'Coloring pages from countries and cultures around the world.', pick: c => asList(c.filter.region).length > 0 },
   teachers: { name: 'For teachers', blurb: 'Printable sets for the classroom, each one a single PDF.', pick: c => c.kind === 'topic' || asList(c.filter.topic).length > 0 },
@@ -624,7 +632,7 @@ const LANDINGS = {
 // The main menu: only lists that have something worth finding in them.
 function navOf(data) {
   const out = [];
-  if (data.collections.some(c => c.indexable && isTheme(c))) out.push(['Festivals', `/habitat/${THEMES.id}`]);
+  if (data.collections.some(c => c.indexable && isFestival(c))) out.push(['Festivals', `/habitat/${THEMES.id}`]);
   for (const [key, g] of Object.entries(LANDINGS)) if (data.collections.some(c => c.indexable && g.pick(c))) out.push([g.name, `/collections/${key}`]);
   return out;
 }
@@ -638,7 +646,7 @@ function renderHome(index, url) {
   const hasKids = c => data.collections.some(k => k.parent === c.id && k.n);
 
   // festivals in the next 8 weeks, soonest first
-  const coming = listed.filter(isTheme).map(c => ({ c, d: nextDate(c.festivals, now) })).filter(x => x.d).sort((a, b) => a.d - b.d).slice(0, 5);
+  const coming = listed.filter(isFestival).map(c => ({ c, d: nextDate(c.festivals, now) })).filter(x => x.d).sort((a, b) => a.d - b.d).slice(0, 5);
   const comingSection = coming.length ? `<section class="wrap sec" aria-labelledby="coming-h">
   <div class="sec-head"><h2 id="coming-h">Coming up</h2><a class="more-link" href="/habitat/${THEMES.id}">All festivals</a></div>
   <div class="coming">${coming.map(({ c, d }, i) => `<a class="fcard ${TINT_NAMES[i % 5]}" href="/category/${c.id}">
@@ -710,7 +718,7 @@ function renderGroup(index, id, url) {
   if (id === 'more') return redirect(`${url.origin}/`, 301);
   const isThemes = id === THEMES.id;
   const c = isThemes ? null : data.byId.get(id);
-  const kids = isThemes ? data.collections.filter(k => isTheme(k) && k.n).sort(themeOrder)
+  const kids = isThemes ? data.collections.filter(k => isFestival(k) && k.n).sort(themeOrder)
     : data.collections.filter(k => k.parent === id && k.n).sort(byCount);
   if (!isThemes && (!c || !c.n)) return notFound(url);
   if (!isThemes && !kids.length) return redirect(`${url.origin}/category/${id}`, 301);
@@ -836,7 +844,7 @@ function renderCategory(index, id, url) {
   const labels = Object.entries(chosen).map(([k, v]) => tagLabel(k, v)).join(', ');
   return html(layout({
     title: `${c.name} coloring pages${filtered ? ` (${labels})` : ''}`,
-    description: `Free printable ${isTheme(c) ? c.name : c.name.toLowerCase()} coloring pages, each with an easy-to-read fact sheet. ${c.intro}`.trim(),
+    description: `Free printable ${isFestival(c) ? c.name : c.name.toLowerCase()} coloring pages, each with an easy-to-read fact sheet. ${c.intro}`.trim(),
     url, body, canonical: plain, robots: indexed ? '' : 'noindex,follow',
     feed: c.feed ? [`/feed/${id}.xml`, `${c.name} coloring pages`] : null,
     jsonLd: { '@context': 'https://schema.org', '@graph': [
@@ -878,7 +886,7 @@ function renderSearch(index, url) {
   const number = parsePicture(q);
   const numbered = number && data.pages.find(p => p.picture_number === number);
   if (numbered) return redirect(`${url.origin}/page/${numbered.id}`, 302);
-  const popular = () => [...data.collections].filter(c => c.n).sort((a, b) => b.listed - a.listed || byCount(a, b)).slice(0, 6);
+  const popular = () => [...data.collections].filter(c => c.n && shownTheme(c)).sort((a, b) => b.listed - a.listed || byCount(a, b)).slice(0, 6);
   const tiles = list => `<div class="tiles">${list.map(collectionTile).join('')}</div>`;
   const pagesById = new Map(data.pages.map(p => [p.id, p]));
   let found = `<p class="lead">Type an animal, plant, place or ${SITE.name} number in the search box.</p>`;
@@ -1373,7 +1381,7 @@ function renderSitemap(index, url) {
   const urls = [
     `${o}/`,
     ...Object.keys(TEXT_PAGES).map(path => `${o}${path}`),
-    ...(indexable.some(isTheme) ? [`${o}/habitat/${THEMES.id}`] : []),
+    ...(indexable.some(isFestival) ? [`${o}/habitat/${THEMES.id}`] : []),
     ...indexable.filter(c => data.collections.some(k => k.parent === c.id && k.n)).map(c => `${o}/habitat/${c.id}`),
     ...Object.entries(LANDINGS).filter(([, g]) => indexable.some(g.pick)).map(([k]) => `${o}/collections/${k}`),
     ...indexable.map(c => `${o}/category/${c.id}`),
