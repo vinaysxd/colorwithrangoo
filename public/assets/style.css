@@ -94,12 +94,15 @@ span.chip.tag { font-weight: 700; }
 .popular > span { font-weight: 800; color: var(--muted); margin-right: 2px; }
 
 /* ---------- home ---------- */
-.hero { padding: 36px 0 12px; }
-.hero-in { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 32px; align-items: center; }
+.hero { padding: 20px 0 0; }
+.hero-in { max-width: 760px; text-align: center; }
+.hero-in .hero-lead, .hero-in .hero-search { margin-left: auto; margin-right: auto; }
+.home-grid { padding-top: 22px; }
+@media (min-width: 1001px) { .home-grid .grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px; } .home-grid .card-t { font-size: 16px; } }
 .eyebrow { color: var(--green); font-weight: 800; letter-spacing: .12em; font-size: 14px; margin: 0 0 10px; }
-.hero h1 { font-size: clamp(34px, 5.4vw, 56px); margin-bottom: 14px; }
-.hero-lead { font-size: 19px; color: var(--muted); margin: 0 0 22px; max-width: 560px; }
-.hero-search { display: flex; align-items: center; background: #fff; border: 2px solid var(--line); border-radius: 999px; padding: 6px 6px 6px 22px; max-width: 620px; margin-bottom: 16px; box-shadow: var(--shadow); }
+.hero h1 { font-size: clamp(28px, 4.2vw, 40px); margin-bottom: 8px; }
+.hero-lead { font-size: 18px; color: var(--muted); margin: 0 0 14px; max-width: 560px; }
+.hero-search { display: flex; align-items: center; background: #fff; border: 2px solid var(--line); border-radius: 999px; padding: 6px 6px 6px 22px; max-width: 620px; margin-bottom: 0; box-shadow: var(--shadow); }
 .hero-search:focus-within { border-color: var(--rust); }
 .hero-search input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 17px; color: var(--ink); padding: 10px 0; outline: none; }
 .hero-search button { width: 52px; height: 52px; }
@@ -267,6 +270,11 @@ main { min-height: 50vh; padding-bottom: 20px; }
 }
 @media (max-width: 640px) {
   body { font-size: 16px; }
+  .hero { padding-top: 12px; }
+  .hero-lead { font-size: 16px; margin-bottom: 10px; }
+  .hero-search { padding-left: 16px; }
+  .hero-search input { font-size: 16px; }
+  .home-grid { padding-top: 12px; }
   .coming { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   .subs { grid-template-columns: repeat(2, minmax(0, 1fr)); }

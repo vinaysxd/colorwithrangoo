@@ -487,7 +487,7 @@ ${brand.icons.length || brand.ico
 <link rel="preload" href="/fonts/Fredoka-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/Nunito-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/Nunito-Bold.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=28">
+<link rel="stylesheet" href="/assets/style.css?v=29">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body${bodyClass ? ` class="${bodyClass}"` : ''}>
@@ -669,6 +669,18 @@ function navOf(data) {
 
 function tiles(list) { return `<div class="tiles">${list.map(collectionTile).join('')}</div>`; }
 
+// "Winter holidays" repeats Christmas on the home page, so only Christmas is shown there (it stays in the Festivals list)
+const WINTER_DUP = /winter[- ]holidays?/i;
+
+// The pictures for the home page grid: the coloured sample where a page has one, else the outline
+function homeCard(p) {
+  const img = p.hasSample ? fileUrl(p, 'sample.webp') : imgUrl(p);
+  return `<a class="card" href="/page/${p.id}">
+  <span class="thumb${p.hasSample ? ' coloured' : ''}"><img src="${img}" alt="${esc(p.hasSample ? `Colored example: ${p.altText}` : p.altText)}" ${'width="600" height="804"'} decoding="async"></span>
+  <span class="card-t">${esc(heading(p))}</span>
+</a>`;
+}
+
 function renderHome(index, url) {
   const data = named(index);
   const listed = data.collections.filter(c => c.listed).sort(byCount);
@@ -676,7 +688,7 @@ function renderHome(index, url) {
   const hasKids = c => data.collections.some(k => k.parent === c.id && k.n);
 
   // festivals in the next 8 weeks, soonest first
-  const coming = listed.filter(isFestival).map(c => ({ c, d: nextDate(c.festivals, now) })).filter(x => x.d).sort((a, b) => a.d - b.d).slice(0, 5);
+  const coming = listed.filter(c => isFestival(c) && !WINTER_DUP.test(c.id + ' ' + c.name)).map(c => ({ c, d: nextDate(c.festivals, now) })).filter(x => x.d).sort((a, b) => a.d - b.d).slice(0, 5);
   const comingSection = coming.length ? `<section class="wrap sec" aria-labelledby="coming-h">
   <div class="sec-head"><h2 id="coming-h">Coming up</h2><a class="more-link" href="/habitat/${THEMES.id}">All festivals</a></div>
   <div class="coming">${coming.map(({ c, d }, i) => `<a class="fcard ${TINT_NAMES[i % 5]}" href="/category/${c.id}">
@@ -686,50 +698,38 @@ function renderHome(index, url) {
   </a>`).join('')}</div>
 </section>` : '';
 
-  // four habitats: the big ones first, then the next ones as "Coming soon"
+  // live habitats only: a habitat with no pages yet is not shown
   const habitats = listed.filter(c => c.kind === 'habitat' && !c.parent).slice(0, 4).map(c => ({
     name: c.name, icon: collectionIcon(c), note: c.intro ? short(c.intro, 90) : countText(c.n), href: hasKids(c) ? `/habitat/${c.id}` : `/category/${c.id}`,
   }));
-  const seen = new Set(listed.filter(c => c.kind === 'habitat' && !c.parent).flatMap(c => [c.id, ...asList(c.filter.habitat)]));
-  for (const h of HABITAT_FILL) {
-    if (habitats.length >= 4) break;
-    if (seen.has(h)) continue;
-    const own = data.collections.find(c => c.indexable && c.kind === 'habitat' && (c.id === h || (asList(c.filter.habitat).length === 1 && asList(c.filter.habitat)[0] === h)));
-    habitats.push({ name: titleize(h), icon: HABITAT_ICON[h], note: own ? countText(own.n) : 'Coming soon', href: own ? `/category/${own.id}` : '' });
-  }
-  const habitatSection = `<section class="wrap sec" aria-labelledby="hab-h">
+  const habitatSection = !habitats.length ? '' : `<section class="wrap sec" aria-labelledby="hab-h">
   <div class="sec-head"><h2 id="hab-h">Explore by habitat</h2>${data.collections.some(c => c.indexable && LANDINGS.habitats.pick(c)) ? '<a class="more-link" href="/collections/habitats">All habitats</a>' : ''}</div>
   <div class="habs">${habitats.map((h, i) => {
-    const inner = `<span class="tile-i">${icon(h.icon || 'leaf', 28)}</span><span class="tile-t">${esc(h.name)}</span><span class="tile-b">${esc(h.note)}</span>`;
-    return h.href ? `<a class="tile ${TINT_NAMES[(i + 1) % 5]}" href="${h.href}">${inner}</a>` : `<div class="tile soon ${TINT_NAMES[(i + 1) % 5]}">${inner}</div>`;
+    return `<a class="tile ${TINT_NAMES[(i + 1) % 5]}" href="${h.href}"><span class="tile-i">${icon(h.icon || 'leaf', 28)}</span><span class="tile-t">${esc(h.name)}</span><span class="tile-b">${esc(h.note)}</span></a>`;
   }).join('')}</div>
 </section>`;
 
   const packs = data.collections.some(c => c.indexable && LANDINGS.teachers.pick(c)) ? '/collections/teachers' : '/collections';
-  const popular = listed.slice(0, 5);
+  // 12 pages, coloured samples first (colour catches the eye), newest first within each group
+  const showcase = newest(data.pages).sort((a, b) => Number(b.hasSample) - Number(a.hasSample)).filter(p => p.hasSample || p.hasPreview).slice(0, 12);
   const body = `
 <section class="hero">
   <div class="wrap hero-in">
-    <div class="hero-text">
-      <p class="eyebrow">FREE PRINTABLE COLORING PAGES</p>
-      <h1>Color the world, learn something new</h1>
-      <p class="hero-lead">Every page comes with a fact sheet. Print it, download it, or color it right here on screen.</p>
-      <form class="hero-search" action="/search" method="get" role="search">
-        <label class="sr" for="hq">Search coloring pages</label>
-        <input id="hq" name="q" type="search" placeholder="Try fox, Holi, penguin, or a page number like 42">
-        <button type="submit" aria-label="Search">${icon('search', 24)}</button>
-      </form>
-      ${popular.length ? `<p class="popular"><span>Popular:</span> ${popular.map((c, i) => `<a class="chip ${TINT_NAMES[i % 5]}" href="/category/${c.id}">${esc(c.name)}</a>`).join('')}</p>` : ''}
-    </div>
-    ${brand.logo ? `<div class="hero-art"><img src="/brand/logo.png" alt="" width="${Math.round(360 * brand.logo.width / brand.logo.height)}" height="360" fetchpriority="high"></div>` : ''}
+    <h1>Color the world, learn something new</h1>
+    <p class="hero-lead">Free printable coloring pages, each with a fact sheet.</p>
+    <form class="hero-search" action="/search" method="get" role="search">
+      <label class="sr" for="hq">Search coloring pages</label>
+      <input id="hq" name="q" type="search" placeholder="Search fox, Holi, penguin, or #42">
+      <button type="submit" aria-label="Search">${icon('search', 24)}</button>
+    </form>
   </div>
+</section>
+<section class="wrap sec home-grid" aria-labelledby="new-h">
+  <div class="sec-head"><h2 id="new-h">Pick a page to color</h2><a class="more-link" href="/feed/all.xml">RSS</a></div>
+  ${showcase.length ? `<div class="grid">${showcase.map(homeCard).join('')}</div>` : grid([])}
 </section>
 ${comingSection}
 ${habitatSection}
-<section class="wrap sec" aria-labelledby="new-h">
-  <div class="sec-head"><h2 id="new-h">New this week</h2><a class="more-link" href="/feed/all.xml">RSS</a></div>
-  ${grid(newest(data.pages).slice(0, 8))}
-</section>
 <section class="band">
   <div class="wrap band-in">
     <div><h2>For teachers and parents</h2><p>Print a whole set for the classroom, or download every page in a collection as one PDF.</p></div>
