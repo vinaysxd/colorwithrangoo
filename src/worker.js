@@ -66,6 +66,7 @@ export default {
         return m[2] ? await renderPrint(env, ctx, m[1], url) : await renderPage(env, ctx, m[1], url);
       }
       if ((m = path.match(/^\/files\/([a-z0-9-]+)\/([a-z.]+)$/))) return await serveFile(env, ctx, m[1], m[2], request);
+      if (path === '/feed' || path === '/feed/' || path === '/feeds' || path === '/feeds/') return renderFeedIndex(await getIndex(env, ctx), url);
       if ((m = path.match(/^\/feed\/([a-z0-9-]+)\.xml$/))) return await renderRss(env, await getIndex(env, ctx), m[1], url);
       if ((m = path.match(/^\/feeds\/pinterest\/([a-z0-9-]+)\.xml$/))) return renderFeed(await getIndex(env, ctx), m[1], url);
 
@@ -1635,13 +1636,37 @@ async function picSize(env, p, name) {
   } catch (err) { console.error('picture size failed:', p.id, err); return 0; }
 }
 
+/* The pages of a collection's feed: the pages whose home category it is. A collection that is not a
+   category of its own (a festival or a filter) holds the pages that fit its filter. Theme listings and a
+   collection the Studio switched off for Pinterest have no feed. Published pages only (all the site knows). */
+function feedPages(data, c) {
+  if (!c || !c.feed || c.kind === 'theme') return [];
+  const own = data.pages.filter(p => p.category === c.id);
+  return own.length ? own : c.pages;
+}
+
+/* /feed/ and /feeds: every feed there is, with its name and number of items */
+function renderFeedIndex(index, url) {
+  const data = named(index);
+  const row = (path, name, pages) => ({ path, name, n: Math.min(pages.filter(pinImage).length, FEED_ITEMS), total: pages.filter(pinImage).length });
+  const rows = [row('/feed/all.xml', 'All new coloring pages', data.pages)]
+    .concat(data.collections.map(c => row(`/feed/${c.id}.xml`, c.name, feedPages(data, c))).filter(r => r.total > 0).sort((a, b) => a.name.localeCompare(b.name)));
+  const list = rows.map(r => `<tr><td>${esc(r.name)}</td><td><a href="${esc(r.path)}">${esc(url.origin + r.path)}</a></td><td>${r.n}${r.total > r.n ? ` <span class="note">(newest ${r.n} of ${r.total})</span>` : ''}</td></tr>`).join('\n');
+  const body = `<section class="wrap narrow"><h1>RSS feeds</h1>
+<p>One feed for every category with published pages (${rows.length} in all). Each feed lists the newest ${FEED_ITEMS} pages, each with its title, link, description, date and picture. Copy the address into Pinterest, or any feed reader.</p>
+<table class="feed-table" style="width:100%;text-align:left;border-collapse:collapse;word-break:break-all"><thead><tr><th>Category</th><th>Feed address</th><th>Items</th></tr></thead><tbody>
+${list}
+</tbody></table></section>`;
+  return html(layout({ title: 'RSS feeds', url, robots: 'noindex', body }), 200);
+}
+
 async function renderRss(env, index, id, url) {
   const data = named(index);
   const all = id === 'all';
   const c = all ? null : data.byId.get(id);
-  // a collection's feed holds only the pages whose home collection it is
-  const pages = all ? data.pages : data.pages.filter(p => p.category === id);
-  if (!all && (!c || !c.feed || !pages.length)) return new Response('Not found', { status: 404 });
+  const pages = all ? data.pages : feedPages(data, c);
+  // no empty feeds: a collection needs at least one published page that has a pin picture
+  if (all ? !pages.some(pinImage) : (!c || !pages.some(pinImage))) return new Response('Not found', { status: 404 });
 
   const stamp = await lastUpdated(env), now = Date.now(), hit = memFeeds.get(url.pathname);
   const reply = body => xml(body, 'application/rss+xml', FEED_TTL);
