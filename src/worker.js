@@ -1644,13 +1644,26 @@ function feedPages(data, c) {
   const own = data.pages.filter(p => p.category === c.id);
   return own.length ? own : c.pages;
 }
+/* Every feed there can be: the Studio's collections, plus each page category that is not a collection
+   of its own (the newer categories such as Alphabet A-Z). { id, name, pages, link } */
+function feedSources(data) {
+  const out = data.collections.filter(c => c.kind !== 'theme').map(c => ({ id: c.id, name: c.name, pages: feedPages(data, c), link: `/category/${c.id}` }));
+  const seen = new Set(data.collections.filter(c => c.kind !== 'theme').map(c => c.id)); // a theme listing is not a collection
+  for (const p of data.pages) {
+    if (!p.category || seen.has(p.category)) continue;
+    seen.add(p.category);
+    // these categories have no listing page of their own yet, so the feed points to the home page
+    out.push({ id: p.category, name: p.categoryName || titleize(p.category), pages: data.pages.filter(q => q.category === p.category), link: '/' });
+  }
+  return out;
+}
 
 /* /feed/ and /feeds: every feed there is, with its name and number of items */
 function renderFeedIndex(index, url) {
   const data = named(index);
   const row = (path, name, pages) => ({ path, name, n: Math.min(pages.filter(pinImage).length, FEED_ITEMS), total: pages.filter(pinImage).length });
   const rows = [row('/feed/all.xml', 'All new coloring pages', data.pages)]
-    .concat(data.collections.map(c => row(`/feed/${c.id}.xml`, c.name, feedPages(data, c))).filter(r => r.total > 0).sort((a, b) => a.name.localeCompare(b.name)));
+    .concat(feedSources(data).map(c => row(`/feed/${c.id}.xml`, c.name, c.pages)).filter(r => r.total > 0).sort((a, b) => a.name.localeCompare(b.name)));
   const list = rows.map(r => `<tr><td>${esc(r.name)}</td><td><a href="${esc(r.path)}">${esc(url.origin + r.path)}</a></td><td>${r.n}${r.total > r.n ? ` <span class="note">(newest ${r.n} of ${r.total})</span>` : ''}</td></tr>`).join('\n');
   const body = `<section class="wrap narrow"><h1>RSS feeds</h1>
 <p>One feed for every category with published pages (${rows.length} in all). Each feed lists the newest ${FEED_ITEMS} pages, each with its title, link, description, date and picture. Copy the address into Pinterest, or any feed reader.</p>
@@ -1663,8 +1676,8 @@ ${list}
 async function renderRss(env, index, id, url) {
   const data = named(index);
   const all = id === 'all';
-  const c = all ? null : data.byId.get(id);
-  const pages = all ? data.pages : feedPages(data, c);
+  const c = all ? null : feedSources(data).find(x => x.id === id);
+  const pages = all ? data.pages : c ? c.pages : [];
   // no empty feeds: a collection needs at least one published page that has a pin picture
   if (all ? !pages.some(pinImage) : (!c || !pages.some(pinImage))) return new Response('Not found', { status: 404 });
 
@@ -1696,7 +1709,7 @@ ${p.publishedAt && !isNaN(date) ? `<pubDate>${date.toUTCString()}</pubDate>\n` :
   const body = `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:atom="http://www.w3.org/2005/Atom">
 <channel>
 <title>${esc(title)}</title>
-<link>${esc(all ? url.origin + '/' : `${url.origin}/category/${id}`)}</link>
+<link>${esc(url.origin + (all ? '/' : c.link))}</link>
 <description>${esc(all ? SITE.tagline : `Free ${c.name} coloring pages from ${SITE.name}`)}</description>
 <language>en</language>
 ${newestDate ? `<lastBuildDate>${newestDate.toUTCString()}</lastBuildDate>\n` : ''}<atom:link href="${esc(url.origin + url.pathname)}" rel="self" type="application/rss+xml"/>
