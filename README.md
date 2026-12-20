@@ -8,6 +8,15 @@ functions in your Studio (`listPublished`, `listCategories`, `getPage`, `getFile
 service binding. Every write happens in the Studio, so the website can't change anything.
 Only pages you publish in the Studio appear on the site.
 
+### Anonymous counts
+`POST /e` (`src/events.js`) writes one **Workers Analytics Engine** data point per event, in the dataset `rangoo_events`
+(binding `EVENTS`): `blobs = [type, page id or search words, country]`, `doubles = [1]`, `index = page id or type`.
+Types: `view`, `download_pdf`, `download_png`, `print`, `color_online`, `search`, `search_zero`, `search_abandoned`
+(words typed in a search box, settled for 1 second, then left without searching: sent once, never per keystroke, and dropped if the search is run). No cookie, IP address, user agent
+or user id is read or stored, and only requests from colorwithrangoo.com are accepted. Browsers send the events with
+`navigator.sendBeacon` (`public/assets/events.js`). It only counts: the site still cannot change any content.
+Cloudflare keeps the data for three months. The numbers are read in the **Studio** (`/admin/analytics`, behind the Studio login), not on this site.
+
 ## Setup (in this order)
 1. **Update the Studio first.** Paste the prompt in `STUDIO-PROMPT.md` into Claude Code in
    your Studio repo. Wait until Cloudflare finishes deploying `colorstudio`.
@@ -32,8 +41,10 @@ Only pages you publish in the Studio appear on the site.
 
 ## Files
 - `src/worker.js`: routes, page HTML, sitemap, image proxy.
+- `src/events.js`: the anonymous event counter (`POST /e`).
 - `src/catalog.js`: site name and domain, habitat looks, fact labels.
 - `src/sheet-data.js`: the Studio's colour guide and checklist rules.
+- `public/assets/events.js`: sends the anonymous counts from the browser.
 - `public/assets/app.js`: PDF maker (same layout as the Studio's `pdf.js`) and on-screen coloring.
 - `public/assets/style.css`, `public/fonts`, `public/vendor`.
 - `studio-addon/public-reader.js`: a copy of the code the Studio prompt adds.

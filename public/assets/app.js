@@ -7,6 +7,7 @@
   let page = dataEl ? JSON.parse(dataEl.textContent) : null; // the page being drawn (the collection button steps through many)
   const statusEl = document.getElementById('status');
   const say = (msg) => { if (statusEl) statusEl.textContent = msg || ''; };
+  const count = (type) => { if (window.rangooEvent && page) window.rangooEvent(type, page.id); }; // anonymous count (events.js)
 
   /* ---------- shared helpers ---------- */
   const loaded = {};
@@ -265,6 +266,7 @@
     try {
       const doc = await buildPdf();
       doc.save(fileName(' - Rangoo coloring page.pdf'));
+      count('download_pdf');
       say('Your PDF is downloading. Page 1 is the fact sheet, page 2 is the coloring page.');
     } catch (e) {
       console.error(e);
@@ -316,6 +318,7 @@
     say('Preparing your picture…');
     try {
       saveBlob(await buildPng(), fileName(' - Rangoo coloring page.png'));
+      count('download_png');
       say('Your picture is downloading.');
     } catch (e) {
       console.error(e);
@@ -389,7 +392,7 @@
     el.querySelector('.studio-close').addEventListener('click', requestClose);
     requestAnimationFrame(() => el.classList.add('open'));
     el.querySelector('.studio-close').focus({ preventScroll: true });
-    startPainter(() => studio === me, me).catch((e) => {
+    startPainter(() => studio === me, me).then(() => { if (studio === me) count('color_online'); }).catch((e) => {
       console.error(e);
       if (studio !== me) return;
       me.area.innerHTML = '<p class="studio-msg">Sorry, the picture could not be loaded. Please close and try again.</p>';

@@ -1,5 +1,6 @@
 // Rangoo — public website (Cloudflare Worker)
-// This Worker has NO database or storage bindings, so it cannot write anything.
+// This Worker has NO database or storage bindings, so it cannot write any content. (EVENTS, an Analytics Engine
+// binding, only counts: see events.js.)
 // It reads published pages through a service binding (env.STUDIO) to the Studio
 // Worker's private read-only entrypoint "PublicReader", which only offers:
 //   listPublished()      -> [{ id, data, updated_at }]   (published pages only)
@@ -17,6 +18,7 @@ import { buildIndex, search, nameMatches } from './search.js';
 import { comingSoon, nextDate } from './festivals.js';
 import { REDIRECTS } from './redirects.js';
 import { colourGroups, findsOf } from './sheet-data.js';
+import { handleEvent, normalizeQuery } from './events.js';
 
 const PUBLIC_FILES = { 'art.svg': 'image/svg+xml', 'preview.webp': 'image/webp', 'pin.webp': 'image/webp', 'pin.jpg': 'image/jpeg', 'sample.webp': 'image/webp' };
 const INDEX_TTL = 300; // seconds the list of published pages and categories is cached at most
@@ -26,6 +28,8 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
     try {
+      // anonymous event counts (see events.js); a failure here is never shown to anyone
+      if (path === '/e') return await handleEvent(request, env, () => publishedIds(env, ctx)).catch(err => { console.error('event failed:', err); return new Response(null, { status: 503 }); });
       if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405 });
 
       // Ages are not shown any more: old age addresses still lead somewhere.
@@ -108,6 +112,12 @@ const TEXT_PAGES = {
 /* ---------------- data ---------------- */
 
 let memIndex = null; // { at, data: { pages, categories } }
+
+// The ids of the published pages, for the event counter. A recent index is used as it is: no call to the Studio per event.
+async function publishedIds(env, ctx) {
+  const data = memIndex && Date.now() - memIndex.at < INDEX_TTL * 1000 ? memIndex.data : await cachedIndex(env, ctx);
+  return new Set(data.pages.map(p => p.id));
+}
 
 function isPublished(d) {
   return d && (d.published === true || String(d.status || '').toLowerCase() === 'published');
@@ -517,7 +527,8 @@ ${body}
     <nav aria-label="About this site">${footBooks}<a href="/about">About</a><a href="/contact">Contact</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
   </div>
 </footer>
-<script src="/assets/app.js?v=25" defer></script>
+<script src="/assets/events.js?v=1" defer></script>
+<script src="/assets/app.js?v=26" defer></script>
 ${scripts}
 </body>
 </html>`;
@@ -920,9 +931,11 @@ function renderSearch(index, url) {
   const tiles = list => `<div class="tiles">${list.map(collectionTile).join('')}</div>`;
   const pagesById = new Map(data.pages.map(p => [p.id, p]));
   let found = `<p class="lead">Type an animal, plant, place or ${SITE.name} number in the search box.</p>`;
+  let hits = null; // how many pages a text search found, for the anonymous counts
   if (number) found = `<p class="lead">No picture with that number (${pictureLabel(number)}).</p>`;
   else if (q) {
     const { full, close, terms: wanted } = search(searchIndexOf(index), q);
+    hits = full.length + close.length;
     const collections = wanted.length ? data.collections.filter(c => c.n && nameMatches(c.name, wanted)).sort(byCount).slice(0, 3) : [];
     const lead = collections.length ? `<h2>Collections</h2>${tiles(collections)}<h2>Pages</h2>` : '';
     if (full.length) found = `${lead}<p class="lead">${full.length} page${full.length === 1 ? '' : 's'} found.</p>${grid(full.map(id => pagesById.get(id)))}`;
@@ -932,7 +945,8 @@ function renderSearch(index, url) {
   const body = `<section class="wrap">
   <h1>${q ? `Results for “${esc(q)}”` : 'Search'}</h1>
   ${found}
-</section>`;
+</section>${hits === null ? '' : `
+<script type="application/json" id="search-data">${JSON.stringify({ q: normalizeQuery(q), n: hits }).replace(/</g, '\\u003c')}</script>`}`;
   return html(layout({ title: q ? `Search: ${q}` : 'Search', url, body, robots: 'noindex,follow' }));
 }
 
@@ -1090,7 +1104,7 @@ function renderTerms(url) {
 
 function renderPrivacy(url) {
   return textPage(url, 'Privacy', `How ${SITE.name} treats your privacy: no tracking or advertising cookies, and anonymous page-view statistics.`, `
-  <p>Last updated: 15 December 2026</p>
+  <p>Last updated: 20 December 2026</p>
   <p>${esc(SITE.name)} is used by children and the grown-ups who print with them. We collect as little as possible.</p>
   <h2>Who we are</h2>
   <p>${esc(SITE.name)} (${esc(SITE.domain)}) is run by Vinay S, based in New South Wales, Australia. Contact: ${mail()}.</p>
@@ -1102,6 +1116,8 @@ function renderPrivacy(url) {
   <p>This site sets no tracking or advertising cookies. Cloudflare, which protects the site, may set a strictly necessary security cookie if it needs to check that a visitor isn’t a bot.</p>
   <h2>Page-view statistics</h2>
   <p>We count page views with Cloudflare Web Analytics. It uses no cookies, the numbers are anonymous, and they are not used to follow anyone from site to site.</p>
+  <h2>Anonymous counts of what is used</h2>
+  <p>We also keep simple counts of how the site is used: which picture was viewed, downloaded, printed or coloured on screen, the words typed into the search box, and the country the visit came from. Each count is saved on its own, with no cookie, no IP address, no device details and no user ID, so it can’t be linked to a person or followed from one visit to the next. We use the counts to see which pictures are loved and which are missing. What you type is not recorded as you type, and nothing is kept per keystroke. A search you run is counted, and so are the words you typed and then left without searching, once. Searches that look like an email address or a phone number are not counted. The counts are deleted after three months.</p>
   <h2>Do Not Track (California)</h2>
   <p>We don’t track visitors across websites, so we treat every visit the same, whether or not your browser sends a “Do Not Track” or Global Privacy Control signal. No third party collects personal information about your activity on our site for advertising or tracking.</p>
   <h2>Hosting</h2>
@@ -1390,6 +1406,7 @@ ${p.picture_number ? `<div class="numbox"><small>${esc(SITE.name)}</small><b${p.
 <p>${p.picture_number ? `${pictureLabel(p.picture_number)} · ${esc(SITE.domain)}/${p.picture_number}` : `${esc(p.name)} · ${esc(SITE.domain)}`} <small>· Questions? ${esc(SITE.email)}</small></p>
 ${siteLinks()}
 <script>
+try { navigator.sendBeacon('/e', new Blob([JSON.stringify({ type: 'print', id: ${JSON.stringify(p.id)} })], { type: 'application/json' })); } catch (e) { /* counting never blocks printing */ }
 const art = document.getElementById('art');
 if (art.complete && art.naturalWidth) window.print();
 else art.addEventListener('load', () => window.print(), { once: true });
