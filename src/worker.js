@@ -145,6 +145,14 @@ function attrsOf(raw) {
   return out;
 }
 
+// Every picture's ALT text holds "[subject] coloring page": the Studio's description is kept after it.
+function altText(subject, described) {
+  const phrase = `${subject} coloring page`;
+  if (described.toLowerCase().includes(phrase.toLowerCase())) return described;
+  const lead = phrase[0].toUpperCase() + phrase.slice(1);
+  return described ? `${lead}: ${described}` : lead;
+}
+
 // Turn a Studio record into what the site needs. PublicReader already gives one artwork.
 function normalize(id, d, updatedAt, categoryIds) {
   const files = d.files || {};
@@ -169,7 +177,7 @@ function normalize(id, d, updatedAt, categoryIds) {
     attrs: attrsOf(d.attrs),
     emoji: str(d.emoji),
     seoTitle: str(d.seoTitle),
-    altText: str(d.altText) || `${name} coloring page`,
+    altText: altText(str(d.subject) || name.toLowerCase(), str(d.altText)),
     metaDescription: str(d.metaDescription),
     hasPreview: has('preview', 'preview.webp'),
     hasPin: has('pin', 'pin.webp'),
@@ -239,7 +247,7 @@ async function cachedIndex(env, ctx) {
 
   // The stamp is part of the key: any different answer from the Studio means a fresh index.
   const cache = caches.default;
-  const key = new Request(`https://cache.rangoo.internal/index-v8?u=${encodeURIComponent(stamp)}`);
+  const key = new Request(`https://cache.rangoo.internal/index-v9?u=${encodeURIComponent(stamp)}`);
   const hit = await cache.match(key);
   if (hit) {
     const data = await hit.json();
@@ -489,8 +497,11 @@ ${feed ? `<link rel="alternate" type="application/rss+xml" title="${esc(feed[1])
 <meta property="og:description" content="${esc(desc)}">
 <meta property="og:type" content="website">
 <meta property="og:url" content="${esc(canon)}">
-${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imageAlt ? `<meta property="og:image:alt" content="${esc(imageAlt)}">` : ''}<meta name="twitter:card" content="summary_large_image">` : ''}
+${image ? `<meta property="og:image" content="${esc(url.origin + image)}">${imageAlt ? `<meta property="og:image:alt" content="${esc(imageAlt)}">` : ''}` : ''}
+<meta name="twitter:card" content="${image ? 'summary_large_image' : 'summary'}">
 <meta name="twitter:title" content="${esc(title || SITE.name)}">
+<meta name="twitter:description" content="${esc(desc)}">
+${image ? `<meta name="twitter:image" content="${esc(url.origin + image)}">${imageAlt ? `<meta name="twitter:image:alt" content="${esc(imageAlt)}">` : ''}` : ''}
 <meta name="theme-color" content="#FFF9F0">
 ${brand.icons.length || brand.ico
   ? (brand.ico ? '<link rel="icon" href="/brand/favicon.ico" sizes="48x48">\n' : '') + brand.icons.filter(s => s <= 192).map(s => `<link rel="icon" type="image/png" sizes="${s}x${s}" href="/brand/icon-${s}.png">`).join('\n') + (brand.icons.includes(180) ? '\n<link rel="apple-touch-icon" href="/brand/icon-180.png">' : '')
@@ -777,8 +788,9 @@ function renderGroup(index, id, url) {
 </section>`;
   const indexed = isThemes ? kids.some(k => k.listed) : c.indexable;
   return html(layout({
-    title: isThemes ? 'Holiday and theme coloring pages' : `${name} coloring pages`,
-    description: isThemes ? `${THEMES.blurb}. Free to print.` : `Free printable ${name.toLowerCase()} coloring pages with fun facts. ${blurb}`.trim(),
+    // (not "... Coloring Pages": that search belongs to the collection's own /category/ page)
+    title: isThemes ? 'Holiday and theme coloring pages' : `${name} coloring page collections`,
+    description: isThemes ? `${THEMES.blurb}. Free to print.` : `Browse every set of ${name.toLowerCase()} coloring pages, free to print with fun facts. ${blurb}`.trim(),
     url, body, canonical: `${url.origin}/habitat/${id}`, robots: indexed ? '' : 'noindex,follow',
     jsonLd: { '@context': 'https://schema.org', '@graph': [breadcrumbLd(trail, url.origin, `${url.origin}/habitat/${id}`)] },
   }));
@@ -829,6 +841,18 @@ function ageRange(pages) {
   return plus ? `Ages ${lo}–${hi}+` : lo === hi ? `Age ${lo}` : `Ages ${lo}–${hi}`;
 }
 
+// A collection page's title and heading, the broad search it is for: "Forest Animals" ->
+// "Free Printable Forest Animal Coloring Pages". Only these plurals are made singular ("Christmas" stays).
+const SINGULAR = Object.fromEntries(['animal', 'bird', 'insect', 'flower', 'plant', 'tree', 'scene', 'holiday', 'festival', 'dinosaur', 'pet', 'vehicle', 'fruit', 'vegetable', 'letter', 'number', 'mandala', 'season'].map(w => [`${w}s`, w]));
+const SMALL_WORDS = new Set(['and', 'or', 'of', 'the', 'for', 'in', 'on']);
+const titleCase = text => text.split(/\s+/).filter(Boolean).map((w, i) => (i && SMALL_WORDS.has(w.toLowerCase()) ? w.toLowerCase() : w[0].toUpperCase() + w.slice(1))).join(' ');
+function searchTitle(name) {
+  // a name the Studio suggested already says it: "Easy coloring pages for ages 4–6"
+  if (/colou?ring pages/i.test(name)) return `Free Printable ${titleCase(name)}`;
+  const words = name.split(/\s+/).map(w => SINGULAR[w.toLowerCase()] || w).join(' ');
+  return `Free Printable ${titleCase(words)} Coloring Pages`;
+}
+
 function renderCategory(index, id, url) {
   const data = named(index);
   const c = data.byId.get(id);
@@ -863,10 +887,14 @@ function renderCategory(index, id, url) {
   const ages = ageRange(c.pages);
   const lead = c.intro || `Free ${c.name} coloring pages, each with fun facts.`;
   const packed = shown.slice(0, PACK_MAX);
+  const heading1 = searchTitle(c.name);
+  // the Studio's intro is added only when it still fits a search result's description
+  const summary = `${heading1}: ${c.n} page${c.n === 1 ? '' : 's'} to download and print, each with a fun fact sheet.`;
+  const metaDesc = c.intro && `${summary} ${c.intro}`.length <= 160 ? `${summary} ${c.intro}` : summary;
   const related = data.collections.filter(k => k.id !== id && k.indexable && (k.kind === c.kind || k.parent === id || (c.parent && k.id === c.parent) || (c.parent && k.parent === c.parent))).sort(byCount).slice(0, 8);
   const body = `<section class="wrap sec">
   ${crumbs(trail)}
-  <h1>${esc(c.name)} Coloring Pages</h1>
+  <h1>${esc(heading1)}</h1>
   <p class="lead">${esc(lead)}</p>
   <p class="stat">${c.n} free page${c.n === 1 ? '' : 's'}${ages ? ` · ${ages}` : ''}</p>
   <div class="pack">
@@ -886,13 +914,15 @@ function renderCategory(index, id, url) {
   const indexed = c.indexable && !filtered;
   const labels = Object.entries(chosen).map(([k, v]) => tagLabel(k, v)).join(', ');
   return html(layout({
-    title: `${c.name} coloring pages${filtered ? ` (${labels})` : ''}`,
-    description: `Free printable ${isFestival(c) ? c.name : c.name.toLowerCase()} coloring pages, each with an easy-to-read fact sheet. ${c.intro}`.trim(),
+    title: `${heading1}${filtered ? ` (${labels})` : ''}`,
+    description: metaDesc,
+    // the newest page's picture, for sharing
+    ...(c.pages.length ? { image: pinUrl(newest(c.pages)[0]), imageAlt: newest(c.pages)[0].altText } : {}),
     url, body, canonical: plain, robots: indexed ? '' : 'noindex,follow',
     feed: c.feed ? [`/feed/${id}.xml`, `${c.name} coloring pages`] : null,
     jsonLd: { '@context': 'https://schema.org', '@graph': [
       ...(indexed ? [{
-        '@type': 'CollectionPage', name: `${c.name} coloring pages`, description: lead, url: plain,
+        '@type': 'CollectionPage', name: heading1, description: metaDesc, url: plain,
         mainEntity: { '@type': 'ItemList', numberOfItems: c.n, itemListElement: newest(c.pages).slice(0, 50).map((p, i) => ({ '@type': 'ListItem', position: i + 1, url: `${url.origin}/page/${p.id}`, name: heading(p) })) },
       }] : []),
       breadcrumbLd(trail, url.origin, plain),
