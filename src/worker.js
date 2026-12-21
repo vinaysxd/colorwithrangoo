@@ -498,7 +498,8 @@ ${brand.icons.length || brand.ico
 <link rel="preload" href="/fonts/Fredoka-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/Nunito-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/Nunito-Bold.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/assets/style.css?v=29">
+<link rel="stylesheet" href="/assets/style.css?v=31">
+<link rel="stylesheet" href="/assets/rangoo-painter.css?v=2">
 ${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : ''}
 </head>
 <body${bodyClass ? ` class="${bodyClass}"` : ''}>
@@ -529,7 +530,7 @@ ${body}
   </div>
 </footer>
 <script src="/assets/events.js?v=1" defer></script>
-<script src="/assets/app.js?v=26" defer></script>
+<script src="/assets/app.js?v=27" defer></script>
 ${scripts}
 </body>
 </html>`;

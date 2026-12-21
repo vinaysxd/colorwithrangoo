@@ -293,12 +293,6 @@ main { min-height: 50vh; padding-bottom: 20px; }
 
 
 
-.brush-ring { position: absolute; left: 0; top: 0; box-sizing: border-box; border: 2px solid #263238; border-radius: 50%; box-shadow: 0 0 0 1.5px #fff; background: transparent; pointer-events: none; transform: translate(-50%, -50%); opacity: 0; }
-.brush-ring.eraser { border-style: dashed; }
-.brush-ring.show { opacity: 1; }
-.brush-ring.touch { transition: opacity 150ms; }
-.brush-ring.flash { border-color: #43a047; }
-@media (prefers-reduced-motion: reduce) { .brush-ring.touch { transition: none; } }
 
 /* ---------- the printed fact sheet, drawn off screen; same rules as the Studio's ---------- */
 .pg { width: 794px; height: 1123px; background: #fff; color: #000; position: relative; overflow: hidden; font-family: Poppins, sans-serif; font-size: 15px; line-height: normal; }
@@ -326,125 +320,7 @@ main { min-height: 50vh; padding-bottom: 20px; }
 .pg .fl i { width: 30px; height: 30px; border: 2.5px solid #000; border-radius: 6px; flex: none; }
 
 
-/* ---------- full-screen coloring studio ---------- */
-.studio {
-  --s-ink: #25233A; --s-line: rgba(37, 35, 58, .1); --s-green: #2f5d3a; --s-muted: #5d6b60;
-  position: fixed; inset: 0; height: 100vh; height: 100dvh; z-index: 1000;
-  display: grid; grid-template-columns: 300px minmax(0, 1fr); grid-template-rows: 48px minmax(0, 1fr);
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-  background: #FFF9F0; color: var(--s-ink); overscroll-behavior: none;
-  touch-action: manipulation; /* quick repeated taps (Undo) must not zoom the page */
-}
-@media (prefers-reduced-motion: no-preference) {
-  .studio { opacity: 0; transition: opacity 150ms ease; }
-  .studio.open { opacity: 1; }
-}
-.studio.closing { pointer-events: none; }
-.studio [hidden] { display: none !important; }
-.studio :focus-visible { outline: 3px solid var(--s-ink); outline-offset: 2px; }
-
-.studio-bar { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 0 2px 0 14px; border-bottom: 1px solid var(--s-line); }
-.studio-title { margin: 0; min-width: 0; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.studio-title small { font-family: Poppins, system-ui, sans-serif; font-size: 13px; font-weight: 400; color: var(--s-muted); }
-.studio-close { flex: none; }
-.studio-tools { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; gap: 12px; min-height: 0; padding: 12px; overflow-x: hidden; overflow-y: auto; border-right: 1px solid var(--s-line); }
-.studio-area { grid-column: 2; grid-row: 2; position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; padding: 12px; overflow: hidden; touch-action: none; }
-.studio-msg { margin: auto; padding: 16px; text-align: center; color: var(--s-muted); }
-.studio-tip { margin: 0; font-size: 13px; color: var(--s-muted); }
-
-.sbtn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 44px; min-height: 44px; padding: 6px 12px; font: inherit; font-weight: 600; color: var(--s-green); background: #fff; border: 2px solid var(--s-green); border-radius: 12px; cursor: pointer; }
-.sbtn[aria-pressed="true"] { color: #fff; background: var(--s-green); }
-.sbtn:disabled { opacity: .45; cursor: default; }
-.sbtn .ico { font-size: 20px; line-height: 1; }
-.sbtn .dot { display: block; border-radius: 50%; background: currentColor; }
-.szbtn, .morebtn { display: none; }
-
-.s-tgrp { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.s-tgrp .sbtn { flex-direction: column; gap: 2px; min-height: 58px; padding: 6px 2px; font-size: 13px; }
-.s-opts { display: flex; flex-direction: column; gap: 6px; }
-.s-sizes { display: flex; gap: 8px; }
-.sbtn.size { width: 52px; padding: 0; }
-.s-inside { display: flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 600; cursor: pointer; }
-.s-inside input { flex: none; width: 24px; height: 24px; accent-color: var(--s-green); }
-.s-pal { display: flex; flex-direction: column; flex: none; gap: 6px; min-width: 0; }
-.s-row { display: flex; flex-wrap: wrap; justify-content: safe center; gap: 8px; padding: 7px; min-width: 0; } /* the padding leaves room for the ring */
-.s-shades { border-top: 1px solid var(--s-line); }
-.sw { position: relative; flex: none; width: 44px; height: 44px; padding: 0; border: 2px solid rgba(0, 0, 0, .18); border-radius: 50%; cursor: pointer; }
-/* The chosen color: a white ring inside a dark one, so it shows on light and dark swatches alike. */
-.studio .sw[aria-pressed="true"], .studio .sw.custom.on, .studio .sw.custom:focus-within { outline: none; box-shadow: 0 0 0 2px #fff, 0 0 0 5px var(--s-ink); }
-.studio .sw:focus-visible { outline: 3px dashed var(--s-ink); outline-offset: 5px; }
-.s-main .sw.open::after { content: ""; position: absolute; left: 50%; bottom: -8px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--s-ink); }
-.sw.custom { background: conic-gradient(#e53935, #fb8c00, #fdd835, #43a047, #29b6f6, #8e24aa, #e53935); }
-.sw.custom.mixed::before { content: ""; position: absolute; inset: 7px; border: 2px solid #fff; border-radius: 50%; background: var(--own); }
-.sw.custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.s-more { display: contents; }
-
-.studio .canvas-wrap { position: relative; flex: none; line-height: 0; background: #fff; overflow: hidden; box-shadow: 0 0 0 1px var(--s-line); touch-action: none; }
-.studio .canvas-wrap canvas { display: block; cursor: crosshair; transform-origin: 0 0; }
-/* Zoom mode: a label top left, and buttons bottom left (the example sits bottom right) */
-.s-zoom, .s-badge { display: none; position: absolute; left: 12px; z-index: 2; }
-.studio-area.zooming .s-zoom { display: flex; bottom: 12px; gap: 6px; }
-.s-zoom .sbtn { padding: 0 12px; box-shadow: 0 1px 4px rgba(0, 0, 0, .18); }
-.studio-area.zooming .s-badge { display: block; top: 12px; margin: 0; padding: 4px 14px; font-weight: 600; color: #fff; background: var(--s-green); border-radius: 999px; pointer-events: none; }
-
-.ex-card { position: absolute; right: 12px; bottom: 12px; z-index: 2; width: 28%; min-width: 72px; margin: 0; background: #fff; border: 1px solid var(--s-line); border-radius: 10px; }
-.ex-card.big { width: min(80%, 380px); }
-.ex-zoom { display: block; width: 100%; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: none; cursor: zoom-in; }
-.ex-zoom img { display: block; width: 100%; height: auto; }
-.ex-x { position: absolute; top: -14px; right: -14px; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; cursor: pointer; }
-.ex-x::before { content: "✕"; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: var(--s-ink); color: #fff; font-size: 14px; }
-
-/* saving and sharing, for grown-ups */
-.s-save { display: flex; flex: none; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--s-line); }
-.s-save p { margin: 0; }
-.s-save .sbtn.main { color: #fff; background: var(--s-green); }
-.s-save-sub { font-size: 13px; color: var(--s-muted); }
-.s-save-note { font-size: 12px; line-height: 1.4; color: var(--s-muted); }
-.s-links { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.s-links a { font-size: 14px; text-decoration: none; }
-
-/* Phones, and any window too short for the panel: a 64px icon rail with pop-ups. */
-@media (max-width: 767px), (max-height: 500px) {
-  .studio { grid-template-columns: 64px minmax(0, 1fr); }
-  .studio-tools { align-items: center; gap: 6px; padding: 8px 9px; }
-  .studio-area { padding: 8px; }
-  .s-tgrp { display: flex; flex-direction: column; gap: 6px; }
-  .s-tgrp .sbtn, .studio-tools > .sbtn { width: 44px; min-height: 44px; padding: 0; }
-  .studio-tools > .sbtn .lbl, .s-tgrp .sbtn .lbl { display: none; }
-  .szbtn, .morebtn { display: inline-flex; }
-  .studio-tip { display: none; }
-  .s-pop { display: none; position: absolute; left: 70px; z-index: 3; max-height: calc(100dvh - 60px); overflow: auto; padding: 10px; background: #fff; border: 1px solid var(--s-line); border-radius: 12px; }
-  .s-pop.open { display: flex; }
-  .s-more { flex-direction: column; gap: 8px; }
-  .s-more.open { display: flex; }
-  .s-more .sbtn { justify-content: flex-start; text-align: left; }
-  .s-more .s-save { max-width: 250px; }
-  .s-more .s-save .sbtn { justify-content: center; }
-  .ex-card { right: 14px; bottom: 14px; min-width: 80px; }
-}
-/* Upright phones: the palette is a strip under the picture, its rows scrolling sideways. */
-@media (max-width: 767px) and (min-height: 501px) {
-  .studio { grid-template-rows: 48px minmax(0, 1fr) auto; }
-  .studio > .s-pal { grid-column: 1 / -1; grid-row: 3; gap: 0; padding: 2px 0; border-top: 1px solid var(--s-line); }
-  .s-pal .s-row { flex-wrap: nowrap; overflow-x: auto; padding: 8px 10px; scrollbar-width: none; } /* a half-shown color says there is more */
-}
-/* A very short window: slightly smaller rail buttons, so that Undo and More stay in view. */
-@media (max-height: 380px) {
-  .studio-tools { gap: 4px; padding-top: 4px; padding-bottom: 4px; }
-  .s-tgrp { gap: 4px; }
-  .s-tgrp .sbtn, .studio-tools > .sbtn { min-height: 40px; }
-}
-/* A short landscape phone: the rail takes the full height so every button fits,
-   and the palette is on the right, the shades in a column of their own. */
-@media (max-height: 500px) {
-  .studio { grid-template-columns: 64px minmax(0, 1fr) auto; }
-  .studio-tools { grid-row: 1 / 3; }
-  .studio-bar { grid-column: 2 / -1; }
-  .studio > .s-pal { grid-column: 3; grid-row: 2; flex-direction: row; gap: 0; min-height: 0; border-left: 1px solid var(--s-line); }
-  .s-pal .s-row { flex-direction: column; flex-wrap: nowrap; min-height: 0; padding: 8px 10px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; }
-  .s-shades { border-top: 0; border-left: 1px solid var(--s-line); }
-}
-
+/* The full-screen coloring studio lives in rangoo-painter.css (shared with the Studio). */
 
 /* ---- printed books ---- */
 .books-hero .hero-lead { max-width: 640px; }
