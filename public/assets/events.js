@@ -8,7 +8,7 @@
   // value: a page id for the page events, the search words for the search events
   function send(type, value) {
     try {
-      var body = JSON.stringify(PAGE[type] ? { type: type, id: value } : { type: type, q: value });
+      var body = JSON.stringify(PAGE[type] ? { type: type, id: value } : type === 'newsletter_signup' ? { type: type } : { type: type, q: value });
       if (navigator.sendBeacon && navigator.sendBeacon('/e', new Blob([body], { type: 'application/json' }))) return;
       fetch('/e', { method: 'POST', body: body, keepalive: true, credentials: 'omit', headers: { 'content-type': 'application/json' } }).catch(function () {});
     } catch (e) { /* counting must never get in the way of the page */ }

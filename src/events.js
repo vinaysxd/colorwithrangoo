@@ -5,7 +5,8 @@
 
 export const PAGE_EVENTS = ['view', 'download_pdf', 'download_png', 'print', 'color_online']; // carry a published page id
 export const SEARCH_EVENTS = ['search', 'search_zero', 'search_abandoned'];                   // carry the search words (abandoned: typed, never run)
-export const EVENT_TYPES = [...PAGE_EVENTS, ...SEARCH_EVENTS];
+export const PLAIN_EVENTS = ['newsletter_signup'];                                              // carry nothing: the type alone is counted
+export const EVENT_TYPES = [...PAGE_EVENTS, ...SEARCH_EVENTS, ...PLAIN_EVENTS];
 
 const SITE_HOSTS = new Set(['colorwithrangoo.com', 'www.colorwithrangoo.com']);
 const MAX_BODY = 2048;
@@ -50,6 +51,8 @@ export async function handleEvent(request, env, publishedIds) {
     if (typeof id !== 'string' || !/^[a-z0-9-]{1,120}$/.test(id) || !(await publishedIds()).has(id)) return reply(400);
     label = id;
     index = id.slice(0, 96); // an index may be at most 96 bytes
+  } else if (PLAIN_EVENTS.includes(type)) {
+    label = ''; // the type only: never an email address or anything else the visitor typed
   } else {
     if (typeof body.q !== 'string') return reply(400);
     if (looksPersonal(body.q)) return reply(204); // accepted, not recorded

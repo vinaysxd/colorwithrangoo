@@ -26,7 +26,7 @@ for (const type of ['search', 'search_zero', 'search_abandoned']) {
   const r = await run(post({ type, q: '  Elephant   in the SNOW!  ' }));
   assert.equal(r.status, 204); assert.deepEqual(points, [{ blobs: [type, 'elephant in the snow', 'AU'], doubles: [1], indexes: [type] }]);
 }
-assert.equal(EVENT_TYPES.length, 8);
+assert.equal(EVENT_TYPES.length, 9);
 
 // nothing identifying is in the data point or the answer
 const r = await run(post({ type: 'view', id: 'christmas-reindeer' }, { headers: { 'user-agent': 'Mozilla/5.0 secret', 'cf-connecting-ip': '203.0.113.9', cookie: 'a=b' } }));

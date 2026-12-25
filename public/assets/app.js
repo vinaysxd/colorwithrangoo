@@ -474,27 +474,21 @@
   }
 
 
-  /* ---------- "See it coloured" swaps the outline for the sample ---------- */
-  const see = document.getElementById('see');
-  const art = document.getElementById('art-img');
-  if (see && art) {
-    const outline = { src: art.getAttribute('src'), alt: art.alt };
-    const [bOut, bCol] = see.querySelectorAll('button');
-    let colored = false;
-    const show = (on) => {
-      colored = on;
-      bOut.setAttribute('aria-pressed', String(!on));
-      bCol.setAttribute('aria-pressed', String(on));
-      art.src = on ? see.dataset.sample : outline.src;
-      art.alt = on ? see.dataset.alt : outline.alt;
-    };
-    bOut.addEventListener('click', () => show(false));
-    bCol.addEventListener('click', () => show(true));
-    // Hide the switch rather than show a broken picture.
-    art.addEventListener('error', () => {
-      if (!colored) return;
-      show(false);
-      see.hidden = true;
-    });
+  /* ---------- the colored example under the outline: hidden rather than shown broken ---------- */
+  const ref = document.getElementById('ref');
+  if (ref) {
+    const img = ref.querySelector('img');
+    if (img.complete && !img.naturalWidth) ref.hidden = true;
+    else img.addEventListener('error', () => { ref.hidden = true; });
   }
+})();
+
+/* The header's drop-downs close on Escape and on a click outside them. They open and work without this. */
+(function () {
+  var all = function () { return document.querySelectorAll('.top .cats[open], .top .menu[open]'); };
+  document.addEventListener('click', function (e) { all().forEach(function (d) { if (!d.contains(e.target)) d.open = false; }); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    all().forEach(function (d) { var inside = d.contains(document.activeElement); d.open = false; if (inside) d.querySelector('summary').focus(); });
+  });
 })();

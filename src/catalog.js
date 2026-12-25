@@ -13,6 +13,10 @@ export const SITE = {
   social: { pinterest: '', instagram: '' },
 };
 
+// The home page's "Popular pages" row: page ids, most used first (the Studio's Analytics, "Top pages").
+// The website cannot read the counts itself. While this is empty the row shows the newest pages, as "New pages".
+export const POPULAR_PAGES = [];
+
 // Looks for groups the Studio may name. A habitat shows only when it has published pages;
 // a group that is not listed here still gets its own tile.
 export const HABITATS = [

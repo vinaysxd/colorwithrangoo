@@ -3,5 +3,21 @@
 // { 'old-id': 'new-id' }
 export const REDIRECTS = {
   pages: {},
-  collections: {},
+  // the older categories and collections, now sub-collections of the 10 main categories
+  collections: {
+    'forest-animals': 'forest',
+    'forest-scenes': 'forest',
+    'forest-birds': 'birds',
+    'forest-insects': 'bugs-minibeasts',
+    'forest-flowers': 'flowers',
+    'forest-trees-and-plants': 'trees-plants',
+    'forest-fungi-and-mosses': 'trees-plants',
+    'winter-holidays': 'christmas',
+    'alphabet-a-z': 'alphabet',
+    seasonal: 'festivals',
+    'seasons-4': 'seasons',
+    'valentine-s-day': 'valentines',
+    'planes-flying': 'planes',
+    'boats-ships': 'boats',
+  },
 };
